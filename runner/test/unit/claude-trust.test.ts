@@ -109,7 +109,16 @@ test('hooks with no env hash as they did before env was asked about, so trusting
   const stable = (v: unknown): string => Array.isArray(v) ? `[${v.map(stable).join(',')}]` : v && typeof v === 'object' ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${stable((v as Record<string, unknown>)[k])}`).join(',')}}` : JSON.stringify(v);
   const sha = (b: string | Buffer) => crypto.createHash('sha256').update(b).digest('hex');
   const line = `.claude/hooks/session-start.mjs ${sha(fs.readFileSync(path.join(dir, '.claude', 'hooks', 'session-start.mjs')))}`;
-  assert.equal(claudeCommands(dir, home)!.hash, sha(['threadbear-claude-1', stable(parts), line].join('\n')));
+  // Isolate PATH so host-installed non-standard bun wrappers (e.g. ~/.vite-plus/bin/bun -> vp)
+  // are not resolved and hashed into this legacy-format check.
+  const savedPath = process.env.PATH;
+  process.env.PATH = process.platform === 'win32' ? '' : '/usr/bin:/bin';
+  try {
+    assert.equal(claudeCommands(dir, home)!.hash, sha(['threadbear-claude-1', stable(parts), line].join('\n')));
+  } finally {
+    if (savedPath === undefined) delete process.env.PATH;
+    else process.env.PATH = savedPath;
+  }
 });
 
 test("what's left while untrusted: project and local settings merged, without anything that runs, sets the environment or allows tools", () => {
