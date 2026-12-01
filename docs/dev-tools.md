@@ -289,7 +289,7 @@ rest, and `tb <command> --help` explains one.
   schedules, keeps the librarian off and forgets a copied `run/` rather
   than stopping the live runner's CLIs it names. `--home` on a folder
   holding a thread whose folder isn't under `$TMPDIR` is refused.
-  `test/unit/real-copy.test.ts` covers it.
+  `test/unit/runner-misc.test.ts` (`real-copy`) covers it.
 - `./check.sh [--quick | --app] [--all] [--fresh] [--e2e] [--shots DIR] [--only STEPS]` at the repo root:
   runner typecheck, unit tests and deploy tests, app `swift build` and
   `swift test` (with the mock runner's packages installed and its tests
@@ -364,7 +364,10 @@ rest, and `tb <command> --help` explains one.
   anyway), so build into those only through `desktop/scripts/remote.sh`.
   A host that stops answering partway is dropped for the
   next one; if none can be reached it runs here at low priority. `--e2e`
-  always runs here, as it needs the claude login.
+  always runs here, as it needs the claude login. A tool the checks need
+  that a host's system lacks (ImageMagick on a Linux box, installed without
+  sudo) goes in `~/.cache/threadbear-check/bin` there: a run's PATH has it
+  after the system's own folders.
 - Tinker Desk's GPUI build folder (`~/.cache/threadbear-check/gpui`) is a
   volume on its external SSD mounted there, not a link (remote.sh refuses
   links on that path). A `--desk` run that sits with no output may be waiting
@@ -382,6 +385,27 @@ rest, and `tb <command> --help` explains one.
   sim-shots.sh, install-phone.sh) take it themselves, and his hook puts a
   bare `swift build`/`swift test`/`xcodebuild` through it; a build that says
   it's waiting for another is that, so give it a longer timeout.
+
+#### Writing runner unit tests
+
+Keep the unit suite fast and cache-friendly (`scripts/check-cache.mjs`):
+- **Write unit tests where they pay off:** pure logic, protocol/security boundaries,
+  git/worktree/deploy invariants, and non-trivial state transitions. Don't add a new
+  `makeHarness` unit test for copy tweaks or UI wiring already covered by `features/`
+  or `runner/test/unit/scenarios.test.ts`.
+- **Add to an existing area file rather than spawning a 1-test `makeHarness` file:**
+  every standalone `makeHarness` file pays ~4–7 s of Node + TypeScript startup on
+  every runner commit. Put small runner tests in their area suite (or
+  `runner-misc.test.ts` / `runner-sync-misc.test.ts`). Conversely, if a single
+  shell/git test file grows past ~90 s on cloud, split it so parallel workers don't
+  sit behind one file.
+- **Keep helper imports narrow:** import `tmpDir`/`isMadeTmp` from
+  `runner/test/helpers/tmp.ts` (not `fakes.ts`) and pure-git helpers from
+  `runner/test/helpers/worktrees-git.ts` (not `worktrees-harness.ts`) whenever a test
+  doesn't need `Runner`, so unrelated `runner.ts` edits keep hitting the pass cache.
+- **Keep `git` reads scoped when checking specific paths:** pass explicit literal
+  pathspecs after `--` (and `-e <pattern>` for dynamic `git grep` patterns) so
+  `check-cache.mjs` hashes only those paths instead of the entire checkout.
 
 ### 5. Docs
 

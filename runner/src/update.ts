@@ -27,8 +27,8 @@ import { machineTrouble } from './machine-trouble.ts';
 import { cleanGitError, followOrigin as fetchAndFollowOrigin, oldestMissingAt, type OriginResult } from './follow-origin.ts';
 import { LAND_TIMES_FILE } from './land-queue.ts';
 import { FETCH_TIMEOUT_MS, fetchableUrl, gitAsync as gitWithin, repoKey, UPLOAD_PACK } from './upstream.ts';
-import { pidExists } from './proc.ts';
 import { NEUTRAL_ATTRIBUTES, untrustedGit, untrustedGitRunSync, verifyGitObjects, verifyGitCheckout } from './safe-git.ts';
+import { pidExists } from './proc.ts';
 
 export const CHECK_INTERVAL_MS = 5 * 60_000;
 // After main's ref changes in the checkout (a commit or merge landing), the
@@ -148,7 +148,7 @@ export type UpdateDeps = {
   fetchOrigin?: (checkout: string) => Promise<OriginResult>;
   oldestMissing?: (checkout: string, prefix: string, since: string, ref: string) => Promise<number | undefined>;
   treeOf?: (dir: string, prefix: string, commit: string) => string | undefined;
-  deploy?: (runnerDir: string, home: string, logFile: string, follow: string, opts?: { skipChecks?: boolean }) => Promise<DeployResult>;
+  deploy?: (runnerDir: string, home: string, logFile: string, follow: string, opts?: { skipChecks?: boolean; from?: string }) => Promise<DeployResult>;
   // Whether a landing's check already passed what the build would check
   // (landChecked above), and where.
   landChecked?: (checkout: string, prefix: string, commit: string) => Promise<string | undefined>;
@@ -300,7 +300,7 @@ export function releaseTreeAt(repo: string, prefix: string, rev: string): string
   } catch { return undefined; }
 }
 
-async function releaseTreeAtAsync(repo: string, prefix: string, rev: string): Promise<string | undefined> {
+export async function releaseTreeAtAsync(repo: string, prefix: string, rev: string): Promise<string | undefined> {
   try {
     return joinTreeHashes(await gitAsync(repo, ['ls-tree', rev, '--', ...RELEASE_PATHS.map((p) => prefix + p)]));
   } catch {
@@ -613,11 +613,12 @@ export function runBackendDeploy(repoDir: string, runnerDir: string, home: strin
   });
 }
 
-export function runDeploy(runnerDir: string, home: string, logFile: string, follow: string, opts: { skipChecks?: boolean } = {}): Promise<DeployResult> {
+export function runDeploy(runnerDir: string, home: string, logFile: string, follow: string, opts: { skipChecks?: boolean; from?: string } = {}): Promise<DeployResult> {
   return new Promise((resolve) => {
     const env: Record<string, string | undefined> = {};
     for (const [k, v] of Object.entries(process.env)) if (!/^THREADB(EAR|ARE)_/.test(k)) env[k] = v;
     env.THREADBEAR_DEPLOY_UPDATER = '1';
+    if (opts.from) env.THREADBEAR_DEPLOY_FROM = opts.from;
     let fd: number;
     try {
       fd = fs.openSync(logFile, 'w');
@@ -901,7 +902,7 @@ export class RunnerUpdater {
       log.info('building a release of main', { commit: main.short, subject: main.subject, ...(passed ? { checksLeftOut: passed } : {}) });
       await Promise.resolve().then(() => this.deps.beforeBuild?.()).catch((e: unknown) => log.warn('could not free disk before the build', { error: String(e) }));
       if (this.stopped) return decision;
-      let result = await (this.deps.deploy ?? runDeploy)(path.join(dir, release.prefix), home, updateLogPath(home), release.checkout, { skipChecks: Boolean(passed) });
+      let result = await (this.deps.deploy ?? runDeploy)(path.join(dir, release.prefix), home, updateLogPath(home), release.checkout, { skipChecks: Boolean(passed), from: release.id });
       if (this.stopped) return decision;
       // Counted per build tree, as failedAlready keys a failure, so a commit
       // that only fixes a test starts its own count (Codex, 9 Nov).
@@ -981,19 +982,33 @@ export class RunnerUpdater {
   private recoverActivation(running: string): 'staged' | 'requested' | undefined {
     const { home } = this.deps;
     const current = currentLink(home);
-    if (!current || current === running) return undefined;
+    if (!current) return undefined;
     const state = readState(home);
     const staged = state?.stagedUpdate;
-    if (!state || staged?.release !== current || staged.from !== running || state.rolledBack?.from === current) return undefined;
+    if (!state || staged?.release !== current || state.rolledBack?.from === current) return undefined;
+    const deployPid = readJsonSync<number>(path.join(home, 'runner', 'deploy.lock', 'pid'));
+    const deployAlive = Boolean(deployPid && Number.isInteger(deployPid) && deployPid > 0 && pidExists(deployPid));
+
+    // If the supervisor already booted the switched release before the old
+    // runner finished recording activation (launch.mjs sets state.current =
+    // current, leaving previous and activated stale), repair the bookkeeping
+    // here so a later rollback still goes back to staged.from.
+    if (current === running) {
+      if (deployAlive || state.activated?.release === running || !staged.from || staged.from === running) return undefined;
+      const next = { ...state, current: running, previous: staged.from, activated: { release: running, at: staged.at } };
+      atomicWriteFileSync(statePath(home), JSON.stringify(next, null, 2) + '\n');
+      return undefined;
+    }
+
+    if (staged.from !== running) return undefined;
     const release = readRelease(path.join(home, 'runner', 'releases', current));
     if (release?.id !== current || typeof release.commit !== 'string' || !releaseExists(home, current)) return undefined;
 
     // A pending restart may have been explicitly cancelled. If the link
     // could not be reverted, still honour the cancellation.
     if (this.releaseBuilt === current) return 'staged';
-    const deployPid = readJsonSync<number>(path.join(home, 'runner', 'deploy.lock', 'pid'));
-    if (deployPid && Number.isInteger(deployPid) && deployPid > 0 && pidExists(deployPid)) return 'staged';
-    if (state.current !== current) {
+    if (deployAlive) return 'staged';
+    if (state.current !== current || state.activated?.release !== current) {
       // The deploy reached the link swap but not the state write. Keep the
       // running release as the one to go back to, as activate would have.
       const next = { ...state, current, previous: running, activated: { release: current, at: staged.at } };
