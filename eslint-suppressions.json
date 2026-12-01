@@ -133,7 +133,7 @@
   },
   "convex/push.ts": {
     "@convex-dev/no-process-env": {
-      "count": 12
+      "count": 9
     },
     "@typescript-eslint/no-explicit-any": {
       "count": 1
@@ -517,10 +517,10 @@
   },
   "runner/test/unit/handover.test.ts": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 35
+      "count": 34
     },
     "mikecann-lint/no-sleep-in-tests": {
-      "count": 6
+      "count": 5
     }
   },
   "runner/test/unit/hangup-guard.test.ts": {
