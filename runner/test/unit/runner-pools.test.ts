@@ -2441,3 +2441,148 @@ test('Antigravity CLI per-group quotas: Gemini dry still runs Claude Sonnet, and
   assert.equal(tGem.accountId, 'antigravity-main');
   assert.equal(agyAdapter3.sessions.length, 2, 'Gemini still runs on antigravity-main when only Claude 5h is 0%');
 });
+
+test('Antigravity CLI mid-turn usageLimit before poll updates only exhausts that model group and never blocks the other group (#7)', async () => {
+  const agyModels = [modelChoice('gemini-4-neon', 'gemini-4-neon'), modelChoice('claude-sonnet-5-5', 'claude-sonnet-5-5')];
+  const HOUR = 60 * MIN;
+  const DAY = 24 * HOUR;
+  const gemWeekReset = new Date(START + 3 * DAY).toISOString();
+  const gem5hReset = new Date(START + 4 * HOUR).toISOString();
+  const claudeWeekReset = new Date(START + 6 * DAY).toISOString();
+  const claude5hReset = new Date(START + 2 * HOUR).toISOString();
+
+  // Case A (exact round-3 repro): last poll still shows Claude 5h at 3% (Gemini 84% / 3d reset).
+  // Claude Sonnet hits usageLimit mid-turn -> must NOT set ranDry or blocked:true for 3 days;
+  // waits for Claude 5h (2h + 1m), subsequent poll (Gemini 84%, Claude 5h 0%) keeps blocked off,
+  // and Gemini threads still start immediately.
+  const storeDirA = tmpDir();
+  const agyAdapterA = new FakeAdapter('antigravity');
+  const baseA = listedLogin('antigravity-main', 'antigravity', agyModels);
+  let usageStoreA!: UsageStore;
+  const fakeA = new FakeAccounts([baseA]);
+  fakeA.list = () => [{ ...baseA, usage: usageStoreA.usageFor(baseA) }];
+  fakeA.get = (id) => (id === baseA.id ? { ...baseA, usage: usageStoreA.usageFor(baseA) } : undefined);
+  const hA = makeHarness(tmpDir(), { pools: [{ id: 'agy', title: 'Gemini', accountIds: ['antigravity-main'] }] }, {
+    accounts: fakeA,
+    adapters: { antigravity: agyAdapterA },
+  });
+  usageStoreA = new UsageStore({ limitsFile: path.join(storeDirA, 'limits.json'), dataDir: storeDirA, clock: hA.clock, log: nullLogger });
+  usageStoreA.record(baseA.id, {
+    windows: [
+      { kind: 'weekly', title: 'Weekly', remainingPercent: 84, resetsAt: gemWeekReset },
+      { kind: 'five_hour', title: '5-hour', remainingPercent: 84, resetsAt: gem5hReset },
+      { kind: 'weekly_model', title: 'Weekly Claude and GPT', remainingPercent: 100, resetsAt: claudeWeekReset },
+      { kind: 'other', title: '5-hour Claude and GPT', remainingPercent: 3, resetsAt: claude5hReset },
+    ],
+    blocked: false,
+    aside: ['Weekly Claude and GPT', '5-hour Claude and GPT'],
+  });
+  (hA.runner as unknown as { usage: UsageStore }).usage = usageStoreA;
+
+  const { thread: tClaude } = hA.runner.create({ text: 'Run Sonnet', poolId: 'agy', model: 'claude-sonnet-5-5' });
+  agyAdapterA.last.init();
+  limit(agyAdapterA.last);
+  await tick();
+
+  assert.equal(hA.runner.ranDry.get(baseA.id), undefined, 'Claude mid-turn limit must not set whole-login ranDry');
+  assert.equal(usageStoreA.usageFor(baseA)?.blocked, undefined, 'login must not be marked blocked');
+  assert.equal(hA.runner.get(tClaude.id).waitingForRoom?.until, new Date(START + 2 * HOUR + MIN).toISOString(), 'waits for Claude 5h reset (2h + 1m), not Gemini 3d reset');
+
+  // Subsequent `agy usage --json` poll reports Gemini 84% / Claude 5h 0% / blocked:false.
+  hA.runner.recordReading(usageStoreA, baseA.id, {
+    windows: [
+      { kind: 'weekly', title: 'Weekly', remainingPercent: 84, resetsAt: gemWeekReset },
+      { kind: 'five_hour', title: '5-hour', remainingPercent: 84, resetsAt: gem5hReset },
+      { kind: 'weekly_model', title: 'Weekly Claude and GPT', remainingPercent: 100, resetsAt: claudeWeekReset },
+      { kind: 'other', title: '5-hour Claude and GPT', remainingPercent: 0, resetsAt: claude5hReset },
+    ],
+    full: true,
+    blocked: false,
+    aside: ['Weekly Claude and GPT', '5-hour Claude and GPT'],
+  });
+  assert.equal(usageStoreA.usageFor(baseA)?.blocked, undefined, 'post-turn poll keeps login unblocked');
+  const { thread: tGemA } = hA.runner.create({ text: 'Run Gemini', poolId: 'agy', model: 'gemini-4-neon' });
+  assert.equal(tGemA.accountId, baseA.id);
+  assert.equal(agyAdapterA.sessions.length, 2, 'Gemini still runs immediately after Claude mid-turn limit');
+
+  // Case B (reverse repro): Gemini weekly is 3% (3d), Claude is 100%/100%.
+  // Gemini hits usageLimit mid-turn -> must NOT block Claude Sonnet threads!
+  const storeDirB = tmpDir();
+  const agyAdapterB = new FakeAdapter('antigravity');
+  const baseB = listedLogin('antigravity-main', 'antigravity', agyModels);
+  let usageStoreB!: UsageStore;
+  const fakeB = new FakeAccounts([baseB]);
+  fakeB.list = () => [{ ...baseB, usage: usageStoreB.usageFor(baseB) }];
+  fakeB.get = (id) => (id === baseB.id ? { ...baseB, usage: usageStoreB.usageFor(baseB) } : undefined);
+  const hB = makeHarness(tmpDir(), { pools: [{ id: 'agy', title: 'Gemini', accountIds: ['antigravity-main'] }] }, {
+    accounts: fakeB,
+    adapters: { antigravity: agyAdapterB },
+  });
+  usageStoreB = new UsageStore({ limitsFile: path.join(storeDirB, 'limits.json'), dataDir: storeDirB, clock: hB.clock, log: nullLogger });
+  usageStoreB.record(baseB.id, {
+    windows: [
+      { kind: 'weekly', title: 'Weekly', remainingPercent: 3, resetsAt: gemWeekReset },
+      { kind: 'five_hour', title: '5-hour', remainingPercent: 80, resetsAt: gem5hReset },
+      { kind: 'weekly_model', title: 'Weekly Claude and GPT', remainingPercent: 100, resetsAt: claudeWeekReset },
+      { kind: 'other', title: '5-hour Claude and GPT', remainingPercent: 100, resetsAt: claude5hReset },
+    ],
+    blocked: false,
+    aside: ['Weekly Claude and GPT', '5-hour Claude and GPT'],
+  });
+  (hB.runner as unknown as { usage: UsageStore }).usage = usageStoreB;
+
+  const { thread: tGemB } = hB.runner.create({ text: 'Run Gemini', poolId: 'agy', model: 'gemini-4-neon' });
+  agyAdapterB.last.init();
+  limit(agyAdapterB.last);
+  await tick();
+
+  assert.equal(hB.runner.ranDry.get(baseB.id), undefined, 'Gemini mid-turn limit must not set whole-login ranDry');
+  assert.equal(usageStoreB.usageFor(baseB)?.blocked, undefined, 'login must not be marked blocked when Claude still has room');
+  assert.equal(hB.runner.get(tGemB.id).waitingForRoom?.until, new Date(START + 3 * DAY + MIN).toISOString(), 'Gemini waits for Gemini weekly reset');
+
+  hB.runner.recordReading(usageStoreB, baseB.id, {
+    windows: [
+      { kind: 'weekly', title: 'Weekly', remainingPercent: 0, resetsAt: gemWeekReset },
+      { kind: 'five_hour', title: '5-hour', remainingPercent: 80, resetsAt: gem5hReset },
+      { kind: 'weekly_model', title: 'Weekly Claude and GPT', remainingPercent: 100, resetsAt: claudeWeekReset },
+      { kind: 'other', title: '5-hour Claude and GPT', remainingPercent: 100, resetsAt: claude5hReset },
+    ],
+    full: true,
+    blocked: false,
+    aside: ['Weekly Claude and GPT', '5-hour Claude and GPT'],
+  });
+  assert.equal(usageStoreB.usageFor(baseB)?.blocked, undefined, 'post-turn poll keeps login unblocked for Claude');
+  const { thread: tClaudeB } = hB.runner.create({ text: 'Run Sonnet', origin: 'schedule', poolId: 'agy', model: 'claude-sonnet-5-5', modelFallback: true });
+  assert.equal(tClaudeB.accountId, baseB.id);
+  assert.equal(agyAdapterB.sessions.length, 2, 'Claude Sonnet still runs immediately after Gemini mid-turn limit');
+
+  // Case C: both groups dry -> ranDry blocks the login; when Claude recovers (100%) while Gemini stays 0%,
+  // recordReading clears ranDry and leaves blocked off so Claude can run.
+  usageStoreB.record(baseB.id, {
+    windows: [
+      { kind: 'weekly', title: 'Weekly', remainingPercent: 0, resetsAt: gemWeekReset },
+      { kind: 'five_hour', title: '5-hour', remainingPercent: 80, resetsAt: gem5hReset },
+      { kind: 'weekly_model', title: 'Weekly Claude and GPT', remainingPercent: 100, resetsAt: claudeWeekReset },
+      { kind: 'other', title: '5-hour Claude and GPT', remainingPercent: 0, resetsAt: claude5hReset },
+    ],
+    full: true,
+    blocked: true,
+    blockedUntil: Date.parse(claude5hReset),
+    aside: ['Weekly', '5-hour', 'Weekly Claude and GPT', '5-hour Claude and GPT'],
+  });
+  hB.runner.markRanDry({ ...baseB, usage: usageStoreB.usageFor(baseB) });
+  assert.ok((hB.runner.ranDry.get(baseB.id) ?? 0) > hB.clock.now());
+  hB.runner.recordReading(usageStoreB, baseB.id, {
+    windows: [
+      { kind: 'weekly', title: 'Weekly', remainingPercent: 0, resetsAt: gemWeekReset },
+      { kind: 'five_hour', title: '5-hour', remainingPercent: 80, resetsAt: gem5hReset },
+      { kind: 'weekly_model', title: 'Weekly Claude and GPT', remainingPercent: 100, resetsAt: claudeWeekReset },
+      { kind: 'other', title: '5-hour Claude and GPT', remainingPercent: 100, resetsAt: claude5hReset },
+    ],
+    full: true,
+    blocked: false,
+    aside: ['Weekly Claude and GPT', '5-hour Claude and GPT'],
+  });
+  assert.equal(hB.runner.ranDry.get(baseB.id), undefined, 'Claude group recovery lifts whole-login ranDry');
+  assert.equal(usageStoreB.usageFor(baseB)?.blocked, undefined, 'login unblocked once Claude group recovers');
+});

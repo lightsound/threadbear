@@ -82,6 +82,34 @@ function windowExhaustedAt(w: UsageWindow, now: number): boolean {
   return w.remainingPercent < MIN_ROOM_PERCENT && !(w.resetsAt && Date.parse(w.resetsAt) <= now);
 }
 
+// Whether Antigravity's OTHER quota group (Gemini vs Claude/GPT) is offered by
+// this login and currently has room, so a mid-turn usageLimit in `group` should
+// only exhaust `group` instead of blocking the entire login.
+export function antigravityOtherGroupRunnable(account: Account, group: AntigravityModelGroup, now: number): boolean {
+  if (account.provider !== 'antigravity') return false;
+  const other: AntigravityModelGroup = group === 'gemini' ? 'claude_gpt' : 'gemini';
+  // PAR only serves Gemini models: never treat Claude/GPT as runnable when the
+  // account's published catalog contains no Claude/GPT models.
+  if (other === 'claude_gpt' && account.models !== undefined && !account.models.some((m) => antigravityModelGroup(account, m.id) === 'claude_gpt')) {
+    return false;
+  }
+  const windows = antigravityGroupWindows(account, other);
+  return windows.length > 0 && windows.every((w) => !windowExhaustedAt(w, now));
+}
+
+// When a reading carries both Antigravity quota groups (Gemini and Claude/GPT),
+// returns the better of the two groups' rooms so a recovery in either group
+// lifts a whole-login ranDry block.
+export function antigravityBestGroupRoom(windows: UsageWindow[]): number | undefined {
+  const gemini = windows.filter((w) => w.kind === 'weekly' || w.kind === 'five_hour');
+  const claude = windows.filter((w) => /^(?:weekly|5-hour)\s+claude\b/i.test(w.title));
+  if (!gemini.length || !claude.length) return undefined;
+  return Math.max(
+    Math.min(...gemini.map((w) => w.remainingPercent)),
+    Math.min(...claude.map((w) => w.remainingPercent)),
+  );
+}
+
 // Effective room for a specific model on an account: on Antigravity, uses the
 // model's own quota group (Gemini vs Claude and GPT) so exhausting one group
 // never misreports room for the other.

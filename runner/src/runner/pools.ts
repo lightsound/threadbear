@@ -4,18 +4,18 @@
 // is the Runner; runner.ts puts them on its prototype.
 import type { Runner } from '../runner.ts';
 import type { RunnerPart } from './part.ts';
-import type { Account, ImageRef, Pool, Provider } from '../protocol.ts';
+import type { Account, ImageRef, Pool, Provider, UsageWindow } from '../protocol.ts';
 import { ErrorCode, RpcError } from '../protocol.ts';
 import { cutOut } from '../store.ts';
 import { accountRoom, resetTime } from '../usage.ts';
 import { DEFAULT_POOL_FOLDERS, peekRunnerJson, readRunnerJson, writeRunnerJson } from '../config.ts';
-import { UNKNOWN_WAIT_MS, WAIT_SLACK_MS, backAt, blockedUntil, limitWhy, isBackup, loginOk, loginOut, nextLogin, pickInPool, pickLogin, poolAccounts, poolForFolder, poolProviders, readPools, roomWait, validatePools } from '../pools.ts';
+import { UNKNOWN_WAIT_MS, WAIT_SLACK_MS, backAt, blockedUntil, limitWhy, isBackup, loginOk, loginOut, nextLogin, parseResetIn, pickInPool, pickLogin, poolAccounts, poolForFolder, poolProviders, readPools, roomWait, validatePools } from '../pools.ts';
 import { combineHandoff, HANDOFF_BUDGET, HANDOFF_IMAGE_LIMIT, historyItems, selectHistory } from '../handoff-history.ts';
 import { MAX_IMAGES_PER_SEND } from '../media-quota.ts';
 import type { ThreadState } from '../runner.ts';
 import type { ThreadRecord } from '../store.ts';
 import { CARRY_ON_BACK, CARRY_ON_MOVED, CARRY_ON_SIGNED_OUT } from './carry-on.ts';
-import { accountRoomForModel, antigravityModelGroup, exhaustedModelWindow, isExhaustedModelWindow, modelAccounts, modelLoginOk, modelRow, modelTitle, ModelListsPending, nativeModelProvider, pickerModelRow } from './models.ts';
+import { accountRoomForModel, antigravityBestGroupRoom, antigravityGroupWindows, antigravityModelGroup, antigravityOtherGroupRunnable, exhaustedModelWindow, isExhaustedModelWindow, modelAccounts, modelLoginOk, modelRow, modelTitle, ModelListsPending, nativeModelProvider, pickerModelRow } from './models.ts';
 import { providerName } from '../providers.ts';
 import { refusalHoldMs } from '../sign-in-state.ts';
 
@@ -31,6 +31,53 @@ function claudeFiveHourLimit(account: Account, now: number, message: string): { 
   const end = Date.parse(fiveHour?.resetsAt ?? '');
   if (Number.isFinite(end) && end > now) return { until: end, resetsAt: fiveHour!.resetsAt };
   return { until: now + UNKNOWN_WAIT_MS };
+}
+
+// On Antigravity CLI, a mid-turn usageLimit in one model group (Gemini vs
+// Claude and GPT) while the other group still has room only exhausts the
+// turn's own group — even when the last polled reading still showed a few
+// percent left. Returns the 0% window to record for that group, or undefined
+// when the whole login should be marked ran-dry instead.
+function antigravityGroupLimit(account: Account, model: string | undefined, now: number, message: string): UsageWindow | undefined {
+  if (account.provider !== 'antigravity' || loginOut(account) || !model) return undefined;
+  const group = antigravityModelGroup(account, model);
+  if (!group || !antigravityOtherGroupRunnable(account, group, now)) return undefined;
+  const already = exhaustedModelWindow(account, model, now);
+  if (already) return already;
+  const windows = antigravityGroupWindows(account, group);
+  const effective = (w: UsageWindow) => (w.resetsAt && Date.parse(w.resetsAt) <= now ? 100 : w.remainingPercent);
+  const isFiveHour = (w: UsageWindow) => w.kind === 'five_hour' || /^5-hour\b/i.test(w.title);
+  const target = [...windows].sort((a, b) => {
+    const diff = effective(a) - effective(b);
+    if (diff !== 0) return diff;
+    return Number(isFiveHour(b)) - Number(isFiveHour(a));
+  })[0] ?? {
+    kind: group === 'gemini' ? ('five_hour' as const) : ('other' as const),
+    title: group === 'gemini' ? '5-hour' : '5-hour Claude and GPT',
+    remainingPercent: 0,
+  };
+  const resetIn = message ? parseResetIn(message) : undefined;
+  const targetEnd = target.resetsAt ? Date.parse(target.resetsAt) : NaN;
+  const resetsAt = resetIn !== undefined
+    ? new Date(now + resetIn).toISOString()
+    : Number.isFinite(targetEnd) && targetEnd > now
+      ? target.resetsAt!
+      : new Date(now + UNKNOWN_WAIT_MS).toISOString();
+  return { kind: target.kind, title: target.title, remainingPercent: 0, resetsAt };
+}
+
+function overlayWindow(account: Account, dry: UsageWindow): Account {
+  const existing = account.usage?.windows ?? [];
+  const match = (w: UsageWindow) => w.kind === dry.kind && (w.kind !== 'weekly_model' && w.kind !== 'other' ? true : w.title === dry.title);
+  const i = existing.findIndex(match);
+  const windows = i >= 0 ? existing.map((w, idx) => (idx === i ? dry : w)) : [...existing, dry];
+  return {
+    ...account,
+    usage: {
+      ...(account.usage ?? { readAt: new Date().toISOString(), source: 'live' as const }),
+      windows,
+    },
+  };
 }
 
 export const poolsPart = {
@@ -361,7 +408,12 @@ export const poolsPart = {
     const ranOn = st.rt.sessionAccountId ?? rec.accountId;
     if (ranOn !== rec.accountId) {
       const old = this.usableAccounts().find((a) => a.id === ranOn);
-      if (old) this.markRanDry(old, limitMessage);
+      if (old) {
+        const oldModel = st.rt.sessionModel ?? rec.model ?? old.defaultModel;
+        const groupDry = antigravityGroupLimit(old, oldModel, this.clock.now(), limitMessage);
+        if (groupDry) this.recordAntigravityGroupDry(old.id, groupDry);
+        else this.markRanDry(old, limitMessage);
+      }
       return;
     }
     rec.limitHitTurn = turnId;
@@ -379,26 +431,34 @@ export const poolsPart = {
       // again, all afternoon (4 Dec 2026).
       const model = rec.model ?? st.rt.sessionModel ?? own?.defaultModel;
       const now = this.clock.now();
-      const ownModelOnly = Boolean(own && model && exhaustedModelWindow(own, model, now) && (own.provider === 'antigravity' ? !loginOut(own) : loginOk(own)));
-      if (own && !ownModelOnly) {
-        this.markRanDry(own, limitMessage);
-        this.armRoomTimer();
+      const agyGroupDry = own ? antigravityGroupLimit(own, model, now, limitMessage) : undefined;
+      if (own && agyGroupDry) {
+        this.recordAntigravityGroupDry(own.id, agyGroupDry);
+      } else {
+        const ownModelOnly = Boolean(own && model && loginOk(own) && exhaustedModelWindow(own, model, now));
+        if (own && !ownModelOnly) {
+          this.markRanDry(own, limitMessage);
+          this.armRoomTimer();
+        }
       }
       if (this.bucket(rec) !== 'inbox' || rec.queue.length || rec.carryOnAtReset === false) return;
-      this.waitForOwnLogin(st, 'hit its usage limit.', limitMessage);
+      this.waitForOwnLogin(st, 'hit its usage limit.', limitMessage, agyGroupDry);
       return;
     }
     const now = this.clock.now();
     const was = own;
     const model = rec.model ?? st.rt.sessionModel ?? was?.defaultModel;
-    const modelLimit = model && was && ((was.provider === 'antigravity' && !loginOut(was)) || (rec.modelFallback && loginOk(was)))
-      ? exhaustedModelWindow(was, model, now)
-      : undefined;
+    const agyGroupDry = was ? antigravityGroupLimit(was, model, now, limitMessage) : undefined;
+    if (was && agyGroupDry) this.recordAntigravityGroupDry(was.id, agyGroupDry);
+    const modelLimit = agyGroupDry ?? (rec.modelFallback && model && was && loginOk(was) ? exhaustedModelWindow(was, model, now) : undefined);
     if (was && !modelLimit) this.markRanDry(was, limitMessage);
     if (this.bucket(rec) !== 'inbox') return;
     // A message sent meanwhile goes next; the before-a-turn check moves it.
     if (rec.queue.length) return;
-    const accounts = this.poolTurnAccounts(rec, pool);
+    const rawAccounts = agyGroupDry && was
+      ? this.usableAccounts().map((a) => (a.id === was.id ? overlayWindow(a, agyGroupDry) : a))
+      : this.usableAccounts();
+    const accounts = this.poolTurnAccounts(rec, pool, rawAccounts);
     const after = accounts.find((a) => a.id === rec.accountId) ?? was;
     const title = was?.title ?? rec.accountId;
     const waits = rec.carryOnAtReset !== false;
@@ -412,7 +472,7 @@ export const poolsPart = {
         const lead = rec.explicitModel && rec.model && !rec.modelFallback
           ? `No login in ${pool.title} has room for ${was ? modelTitle(was, rec.model) : rec.model}.`
           : `Every login in ${pool.title} is out of room.`;
-        this.startWait(st, rec.modelFallback || modelLimit ? this.poolRoomWait(rec, pool, undefined, now, Boolean(modelLimit && !rec.modelFallback)) : next, lead);
+        this.startWait(st, rec.modelFallback || modelLimit ? this.poolRoomWait(rec, pool, rawAccounts, now, Boolean(modelLimit && !rec.modelFallback)) : next, lead);
       }
       return;
     }
@@ -457,6 +517,14 @@ export const poolsPart = {
     this.carryOn(st, CARRY_ON_SIGNED_OUT);
   },
 
+  recordAntigravityGroupDry(this: Runner, accountId: string, dryWindow: UsageWindow): void {
+    try {
+      this.usage?.record(accountId, { windows: [dryWindow] });
+    } catch (e) {
+      this.log.warn('could not record an Antigravity group usage limit', { accountId, error: String(e) });
+    }
+  },
+
   // A login a turn or small job found at its limit counts as blocked until its
   // window resets (or the error's reset time, else 30 minutes), here and in
   // the UsageStore, which tells clients. The reading may already say so.
@@ -484,7 +552,10 @@ export const poolsPart = {
     // (Runner.onOutput, limits); none at all, and only the block's own end
     // lets it back.
     if (!stillDry) {
-      this.dryRoom.set(account.id, account.usage?.blocked ? 0 : (accountRoom(account) ?? Infinity));
+      const isMultiGroupAgy = account.provider === 'antigravity'
+        && (account.models === undefined || account.models.some((m) => antigravityModelGroup(account, m.id) === 'claude_gpt'));
+      const multiRoom = isMultiGroupAgy ? antigravityBestGroupRoom(account.usage?.windows ?? []) : undefined;
+      this.dryRoom.set(account.id, account.usage?.blocked ? 0 : (multiRoom ?? accountRoom(account) ?? Infinity));
       if (account.email) this.dryEmail?.set(account.id, account.email.toLowerCase());
       else this.dryEmail?.delete(account.id);
     }
@@ -558,7 +629,7 @@ export const poolsPart = {
   // at its limit resets plus a minute, or UNKNOWN_WAIT_MS when no reading
   // says when. The login was marked ran-dry before this (onUsageLimit), as
   // a pool thread's is: a reading can show room a refusal says isn't there.
-  waitForOwnLogin(this: Runner, st: ThreadState, why: string, limitMessage = ''): void {
+  waitForOwnLogin(this: Runner, st: ThreadState, why: string, limitMessage = '', groupDry?: UsageWindow): void {
     const { rec } = st;
     const now = this.clock.now();
     const account = this.usableAccounts().find((a) => a.id === rec.accountId);
@@ -570,7 +641,7 @@ export const poolsPart = {
     const shortMsg = limitMessage || (rec.limitHitKind === 'five_hour' ? '5-hour limit' : '');
     const shortLimit = account ? claudeFiveHourLimit(account, now, shortMsg) : undefined;
     const model = rec.model ?? st.rt.sessionModel ?? account?.defaultModel;
-    const agyExhausted = account?.provider === 'antigravity' && model ? exhaustedModelWindow(account, model, now) : undefined;
+    const agyExhausted = groupDry ?? (account?.provider === 'antigravity' && model ? exhaustedModelWindow(account, model, now) : undefined);
     const agyReset = agyExhausted?.resetsAt ? Date.parse(agyExhausted.resetsAt) : NaN;
     const at = Number.isFinite(agyReset) && agyReset > now
       ? agyReset

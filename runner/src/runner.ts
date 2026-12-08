@@ -138,7 +138,7 @@ import { CARRY_ON_BACK, CARRY_ON_MOVED, CARRY_ON_NETWORK, CARRY_ON_RESTART, CARR
 export { CARRY_ON_BACK, CARRY_ON_MOVED, CARRY_ON_NETWORK, CARRY_ON_RESTART, CARRY_ON_SIGNED_OUT, CARRY_ON_TOKEN, NET_CARRY_ON_MAX, NET_PROBE_FIRST_MS, NET_PROBE_MAX_MS, NET_WAIT_MAX_MS, STOPPED_CARRY_ON_MAX_AGE_MS, STOPPED_WORK_WAKES, STOPPED_WORK_WAKE_MAX_AGE_MS, WROTE_INSTEAD, isCarryOn, stoppedWorkMessage };
 import { TITLE_PROMPT, askedLine, checkImages, checkVideos, cleanTitle, fromMike, isAutomaticInput, matchAnswers, oneLine, scheduledMessageId, titleFrom, userMessage } from './runner/messages.ts';
 export { TITLE_PROMPT, askedLine, checkImages, cleanTitle, fromMike, isAutomaticInput, matchAnswers, oneLine, scheduledMessageId, titleFrom, userMessage };
-import { accountRoomForModel, effortTitle, explicitModelKind, isClaudeModel, modelAccounts, modelLoginOk, modelRow, modelTitle, ModelListsPending } from './runner/models.ts';
+import { accountRoomForModel, antigravityBestGroupRoom, antigravityModelGroup, effortTitle, explicitModelKind, isClaudeModel, modelAccounts, modelLoginOk, modelRow, modelTitle, ModelListsPending } from './runner/models.ts';
 export { effortTitle, isClaudeModel, modelRow, modelTitle };
 import { newRuntime } from './runner/runtime.ts';
 export { newRuntime };
@@ -1507,9 +1507,16 @@ export class Runner {
       this.dryEmail?.delete(accountId);
     }
     // Only windows that can decide: Gemini's Claude and GPT group out says
-    // nothing about the Gemini models its threads run on.
+    // nothing about the Gemini models its threads run on. On Antigravity CLI
+    // with both groups present, recovery in either group lifts a whole-login
+    // ranDry block.
     const deciding = decidingWindows(reading);
-    const least = deciding.length ? Math.min(...deciding.map((w) => w.remainingPercent)) : undefined;
+    const decidingLeast = deciding.length ? Math.min(...deciding.map((w) => w.remainingPercent)) : undefined;
+    const account = this.safeAccounts().find((a) => a.id === accountId);
+    const isMultiGroupAgy = account?.provider === 'antigravity'
+      && (account.models === undefined || account.models.some((m) => antigravityModelGroup(account, m.id) === 'claude_gpt'));
+    const multiGroupRoom = isMultiGroupAgy ? antigravityBestGroupRoom(reading.windows) : undefined;
+    const least = multiGroupRoom ?? decidingLeast;
     const was = this.dryRoom.get(accountId);
     const dryUntil = this.ranDry.get(accountId);
     // Grok running on a prepaid or on-demand balance past its plan reads as
