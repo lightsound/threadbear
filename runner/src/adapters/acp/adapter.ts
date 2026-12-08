@@ -5,6 +5,7 @@
 // hook its args load: grok-guard.ts), and each request is answered from the
 // thread's permission mode at that moment. So Ask, Auto and Plan never run a
 // tool unguarded, and leaving Full takes effect at once, with no new process.
+import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -30,7 +31,8 @@ import { acpCoordinatorTool, archiveReadTool, HELPER_REPORT, isHelperQuestionToo
 import type { Reachable } from '../../net-probe.ts';
 import type { AdapterOutput, AgentAdapter, AgentSession, BackgroundTask, QuestionAnswer, SessionSink, StartSessionOptions, SubagentUpdate, ToolApprovalAnswer, TurnResult, UserInput } from '../types.ts';
 import { SessionNetworkError, SessionNotFoundError, SessionUsageLimitError } from '../types.ts';
-import { antigravityMcpSchemaDir, type AcpAgent } from './agents.ts';
+import { antigravityMcpCall, antigravityMcpSchemaDir, type AcpAgent } from './agents.ts';
+import { agyPlan } from './agy-usage.ts';
 import { AcpExitedError, AcpProcess, AcpRpcError, AUTH_REQUIRED, DEFAULT_ACP_TIMINGS, failureNote, genericRpcMessage, isFatalExecutionError, laterFailure, outOfUsage, textFromUpdate, USAGE_LIMIT_REPLY_MAX, usageLimitReply, type AcpTimings, type InitializeResult, type RequestId } from './connection.ts';
 import { AcpMcpServer } from './mcp-http.ts';
 import { AcpNormalizer, absolutePath, canonicalToolName, childSessionOf, diffsAgreeWithInput, hasEditContent, hasOddPatchHeader, isPlainEdit, isPlainObject, requestPaths, writesFiles, type AcpBackgroundShell, type AcpOutput, type AcpSubagent, type AcpToolCall, type OpenAcpTool, type OpencodeChildSession } from './normalize.ts';
@@ -326,6 +328,7 @@ export class AcpAdapter implements AgentAdapter {
   // Gemini): limit-recheck.ts reads it this often, and soon after its turns.
   readonly limitsPollMs?: number;
   private deps: AcpAdapterDeps;
+  private lastPlan?: string;
 
   constructor(deps: AcpAdapterDeps) {
     this.deps = deps;
@@ -379,6 +382,10 @@ export class AcpAdapter implements AgentAdapter {
       account,
       `models:${account.id}`,
       async (p, r) => {
+        if (this.provider === 'antigravity') {
+          const plan = agyPlan(r);
+          if (plan) this.lastPlan = plan;
+        }
         const choices = modelChoices(r?.configOptions, r?.models);
         if (!r?.sessionId || !choices.length || choices.some((c) => c.effortLevels?.length)) return choices;
         if (providerInfo(this.provider).effort === 'none') return choices;
@@ -420,8 +427,11 @@ export class AcpAdapter implements AgentAdapter {
   }
 
   // A login's limits from the agent's own usage command (Antigravity's
-  // /usage), which it answers itself in a session with no model turn.
+  // /usage, or `agy usage --json` for Antigravity CLI), answered with no model turn.
   private async usageNow(account: Account, limits: Extract<NonNullable<AcpAgent['limits']>, { command: string }>): Promise<Limits | null> {
+    const bin = this.deps.binary();
+    const cli = bin ? limits.cli?.(bin) : undefined;
+    if (bin && cli) return this.cliUsageNow(account, bin, cli);
     return this.shortLived(
       account,
       `usage:${account.id}`,
@@ -452,6 +462,25 @@ export class AcpAdapter implements AgentAdapter {
       },
       { deadlineMs: LIMITS_DEADLINE_MS },
     );
+  }
+
+  private async cliUsageNow(
+    account: Account,
+    binary: string,
+    cli: { args: string[]; read(stdout: string, plan?: string): Limits | undefined },
+  ): Promise<Limits | null> {
+    const rawEnv = this.env(account, binary);
+    const env: NodeJS.ProcessEnv = {};
+    for (const [k, v] of Object.entries(rawEnv)) if (v !== undefined) env[k] = v;
+    const stdout = await new Promise<string>((resolve, reject) => {
+      execFile(binary, cli.args, { env, timeout: LIMITS_DEADLINE_MS, maxBuffer: 1024 * 1024, encoding: 'utf8' }, (err, out) => {
+        if (err) reject(err);
+        else resolve(out);
+      });
+    });
+    const read = cli.read(stdout, this.lastPlan);
+    if (!read && stdout.trim()) this.deps.log.info("the agent's CLI usage answer didn't read", { provider: this.provider, chars: stdout.length });
+    return read ?? null;
   }
 
   // A login's limits from the provider's own service (Cursor's dashboard,
@@ -1655,7 +1684,9 @@ export class AcpSession implements AgentSession {
     const raw = isPlainObject(u.rawInput) ? u.rawInput : undefined;
     const grokId = this.deps.agent.provider === 'grok' && typeof raw?.tool_name === 'string' && raw.tool_name.trim() ? raw.tool_name : undefined;
     const cursorId = this.deps.agent.provider === 'cursor' ? this.deps.agent.mcpToolName?.(u as AcpToolCall) : undefined;
-    const id = mcpIdOf(u) ?? grokId ?? cursorId;
+    const agyMcp = this.deps.agent.provider === 'antigravity' ? antigravityMcpCall(u) : undefined;
+    const agyId = agyMcp ? `${agyMcp.server}__${agyMcp.tool}` : undefined;
+    const id = mcpIdOf(u) ?? grokId ?? cursorId ?? agyId;
     if (id) f.ids.add(id);
     if (this.opts.coordinator) {
       // Grok's input names the actual tool. Retain it even if the same
@@ -1685,7 +1716,7 @@ export class AcpSession implements AgentSession {
       if (id) f.named.set(id, (f.named.get(id) ?? 0) + 1);
     }
     for (const p of requestPaths(u as AcpToolCall)) f.paths.add(p);
-    if (isMcpFrame(u)) f.mcp = true;
+    if (isMcpFrame(u) || agyMcp) f.mcp = true;
     if (typeof u.kind === 'string') f.kinds.add(u.kind);
     // Anything but a plain list of arguments is kept as one that no rule
     // passes.
@@ -1895,8 +1926,12 @@ export class AcpSession implements AgentSession {
   }
 
   private sameMcpTool(mcpName: string, frames: ReturnType<typeof this.callFrames.get>): boolean {
+    // Antigravity CLI (`agy acp`, 1.5.x) reports `call_mcp_tool` with kind "execute".
+    // Only allow that when every named frame is `call_mcp_tool` and every acting frame
+    // carried the same confirmed ServerName/ToolName.
+    const agyWrapped = this.deps.agent.provider === 'antigravity' && Boolean(frames && frames.names.size === 1 && frames.names.has('call_mcp_tool'));
     return Boolean(frames && frames.ids.size === 1 && frames.ids.has(mcpName) && frames.named.get(mcpName) === frames.acting &&
-      frames.kinds.size <= 1 && ![...frames.kinds].some((k) => k === 'execute' || writesFiles(k)));
+      frames.kinds.size <= 1 && ![...frames.kinds].some((k) => (!agyWrapped && k === 'execute') || writesFiles(k)));
   }
 
   private matchesMcpName(name: string, mcpName: string): boolean {
@@ -1906,6 +1941,7 @@ export class AcpSession implements AgentSession {
     if (this.deps.agent.provider === 'grok') return name === 'use_tool';
     const separator = mcpName.indexOf('__');
     if (this.deps.agent.provider !== 'antigravity' || separator < 0) return false;
+    if (name === 'call_mcp_tool') return true;
     const server = mcpName.slice(0, separator);
     const tool = mcpName.slice(separator + 2);
     return name === tool || name === `${server}_${tool}` || name === `${server.replaceAll('-', '_')}_${tool}`;
@@ -1914,7 +1950,8 @@ export class AcpSession implements AgentSession {
   private async permission(id: RequestId, p: { toolCall?: AcpToolCall; options?: PermissionOption[] }, child?: OpencodeChildSession): Promise<void> {
     const options = Array.isArray(p.options) ? p.options : [];
     const frames = typeof p.toolCall?.toolCallId === 'string' && p.toolCall.toolCallId !== '' ? this.callFrames.get(p.toolCall.toolCallId) : undefined;
-    const mcpCall = Boolean(frames?.mcp) || (p.toolCall !== undefined && isMcpFrame(p.toolCall));
+    const agyWrapped = this.deps.agent.provider === 'antigravity' && p.toolCall !== undefined ? antigravityMcpCall(p.toolCall) : undefined;
+    const mcpCall = Boolean(frames?.mcp) || (p.toolCall !== undefined && (isMcpFrame(p.toolCall) || Boolean(agyWrapped)));
     const coord = this.opts.coordinator;
     const mcpName = coord ? frames?.confirmedMcp?.values().next().value : p.toolCall ? this.deps.agent.mcpToolName?.(p.toolCall) : undefined;
     const ownMcp = Boolean(mcpName && this.ownTools.has(mcpName) && !this.ownShadowed && this.sameMcpTool(mcpName, frames));
@@ -1944,7 +1981,12 @@ export class AcpSession implements AgentSession {
       const external = mcpCall || mcpId !== undefined || Boolean(frames.grokUseTool);
       const unverifiedThreadbear = mcpId !== undefined && threadbearToolName(mcpId) !== undefined && !ownMcp;
       const input = frames.scopedInput ?? {};
-      const rawArgs = frames.grokUseTool && mcpName !== undefined && input.tool_name === mcpName && isPlainObject(input.tool_input) ? input.tool_input : input;
+      const rawArgs =
+        frames.grokUseTool && mcpName !== undefined && input.tool_name === mcpName && isPlainObject(input.tool_input)
+          ? input.tool_input
+          : this.deps.agent.provider === 'antigravity' && frames.names.size === 1 && frames.names.has('call_mcp_tool') && mcpName !== undefined
+            ? (isPlainObject(input.Arguments) ? input.Arguments : {})
+            : input;
       const policy = acpCoordinatorTool({ role: coord.role, kind, name: toolName, mcpName, external, readOnlyMcp });
       // Antigravity can report websearch as `other`. Its name only explains
       // the refusal. Neither the name nor the query proves it is read-only.
@@ -3637,6 +3679,7 @@ export function configShadowsServer(filePath: string, serverName: string): boole
     if (code === 'ENOENT' || code === 'ENOTDIR') return false;
     return true;
   }
+  if (!raw.trim()) return false;
   const target = serverName.toLowerCase();
   if (filePath.endsWith('.toml')) {
     return raw.toLowerCase().includes(target) || /\\[uUx]/.test(raw);

@@ -613,6 +613,20 @@ export class AcpNormalizer {
       t.name = `mcp__${u.rawInput.providerIdentifier}__${u.rawInput.toolName}`;
       t.input = u.rawInput.args;
       t.unwrapped = true;
+    } else if (
+      u.name === 'call_mcp_tool' &&
+      !(isPlainObject((u as { _meta?: unknown })._meta) && ((u as { _meta?: Record<string, unknown> })._meta?.is_mcp_tool_call === false)) &&
+      isPlainObject(u.rawInput) &&
+      typeof u.rawInput.ServerName === 'string' &&
+      u.rawInput.ServerName.trim() &&
+      typeof u.rawInput.ToolName === 'string' &&
+      u.rawInput.ToolName.trim()
+    ) {
+      // Antigravity CLI (`agy acp`, 1.5.x) wraps MCP calls as call_mcp_tool
+      // with { ServerName, ToolName, Arguments }.
+      t.name = `mcp__${u.rawInput.ServerName}__${u.rawInput.ToolName}`;
+      t.input = isPlainObject(u.rawInput.Arguments) ? u.rawInput.Arguments : {};
+      t.unwrapped = true;
     } else if (isPlainObject(u.rawInput) && Object.keys(u.rawInput).length && !t.unwrapped) t.input = u.rawInput;
     // Everything this call has ever named, however it was named.
     for (const p of requestPaths(u)) if (!t.paths.includes(p)) t.paths.push(p);

@@ -634,19 +634,21 @@ output cannot renew image work. Rejected oversized output imports no images.
   (`seen.mjs`, which does nothing) whose running Grok reports, so a thread
   whose plugin didn't load is stopped. The guard reads
   `~/.grok/trusted_folders.toml` (`runner/src/adapters/acp/grok-guard.ts`).
-- **When Google's antigravity-acp (Gemini) is set up and signed in**
-  (`antigravityPath` in `runner.json`, or an `agy_acp_server.par` on your
-  PATH, signed by Google), it starts that for threads on Gemini, runs
-  `/usr/bin/codesign --verify` on it and the `localharness_external` beside
-  it, and runs it with `--version` when the runner starts. Each session opens
+- **When Google's Antigravity (`agy` or `antigravity-acp`, shown as Gemini) is set up and signed in**
+  (`antigravityPath` in `runner.json`, `~/.local/bin/agy`, `agy` on your PATH,
+  or an `agy_acp_server.par` on your PATH, signed by Google), it starts that
+  for threads on Gemini (`agy acp` for the CLI), runs `/usr/bin/codesign
+  --verify` on it (and the `localharness_external` beside `agy_acp_server.par`),
+  and runs it with `--version` when the runner starts. Each session opens
   in an empty folder under your temp folder (`threadbear-acp-session-*`),
   removed when it ends, as Antigravity writes a `skills/` folder into the
   folder its session opens in. Threadbear never updates or downloads it.
-  To show how much of your Google plan is left, it also starts it for a few
-  seconds a minute after the runner starts, every 10 minutes after that and
-  shortly after each Gemini turn (at most every 2 minutes), in an empty
-  folder under your temp folder (`threadbear-acp-*`, removed after), and asks
-  it `/usage`, which the server answers itself without a model turn
+  To show how much of your Google plan is left, it also reads quota a minute
+  after the runner starts, every 10 minutes after that and shortly after each
+  Gemini turn (at most every 2 minutes), either by running `agy usage --json`
+  for the CLI or by starting `agy_acp_server.par` in an empty folder under
+  your temp folder (`threadbear-acp-*`, removed after) and asking it `/usage`,
+  which answers without a model turn
   (`runner/src/adapters/acp/agy-usage.ts`, `runner/src/limit-recheck.ts`).
 - **New installs start threads on Auto.** On Auto, Claude runs with its
   safety check approving or blocking each action, and Codex asks before
@@ -1131,8 +1133,9 @@ output cannot renew image work. Rejected oversized output imports no images.
   server with the same name as one of Threadbear's, so a look-alike server
   still asks before running: `~/.cursor/mcp.json`,
   `~/.config/opencode/opencode.json` (or `.jsonc`), `~/.grok/config.toml`,
-  and `$GEMINI_HOME`'s `settings.json`, `antigravity/mcp_config.json` and
-  `antigravity-acp/settings.json`, plus each one's copy in the folder. OpenCode itself reads
+  and `$GEMINI_HOME`'s `settings.json`, `antigravity/mcp_config.json`,
+  `antigravity-acp/settings.json`, `antigravity-cli/settings.json` and
+  `antigravity-cli/mcp_config.json`, plus each one's copy in the folder. OpenCode itself reads
   `~/.config/opencode` and, as it does anywhere, your `~/.claude/skills`; a
   folder's own OpenCode config and plugins are turned off. To show OpenCode's
   tokens and estimated API spend in Usage, `runner/src/token-tally.ts` also
@@ -1151,7 +1154,9 @@ output cannot renew image work. Rejected oversized output imports no images.
   (never opened). Grok itself reads `~/.grok`, and as it does anywhere your
   `~/.claude` settings, hooks, skills and `CLAUDE.md`; its threads run your
   own Grok and Claude hooks.
-- Whether `$GEMINI_HOME/antigravity-acp/acp_token.json` (`~/.gemini` by
+- Whether `~/.local/bin/agy`, `agy` or `agy_acp_server.par` on your PATH
+  exists and where it really leads, whether `$GEMINI_HOME/antigravity-acp/acp_token.json`
+  or `$GEMINI_HOME/antigravity-cli/jetski_state.pbtxt` (`~/.gemini` by
   default) exists (never opened), and on an Antigravity thread whether its
   own `$GEMINI_HOME/antigravity-acp/brain/<sessionId>/mcp` directory exists
   (never opened, so Antigravity can read its lazy MCP tool schemas without

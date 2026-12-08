@@ -11,7 +11,7 @@ import type { InitializeResult } from './connection.ts';
 import { isExecutableFile, onPath } from '../../platform.ts';
 import { grokGuardDir, grokTrusts, guardPluginName } from './grok-guard.ts';
 import { GROK_BILLING_METHOD, grokLimits } from './grok-billing.ts';
-import { agyLimits } from './agy-usage.ts';
+import { agyCliLimits, agyLimits } from './agy-usage.ts';
 import { readCursorUsage } from './cursor-usage.ts';
 import type { AdapterOutput } from '../types.ts';
 
@@ -121,7 +121,7 @@ export type AcpAgent = {
   // with no key; it throws when the service can't be read.
   limits?:
     | { method: string; read(result: unknown): AcpLimits | undefined }
-    | { command: string; read(text: string, session: unknown): AcpLimits | undefined }
+    | { command: string; read(text: string, session: unknown): AcpLimits | undefined; cli?: (binary: string) => { args: string[]; read(stdout: string, plan?: string): AcpLimits | undefined } | undefined }
     | { fetch(o: { dataDir?: string; env: NodeJS.ProcessEnv }): Promise<AcpLimits | undefined> };
   // Reports thought_level only for the session's active model (OpenCode 2),
   // so models() switches through each model to discover its effortLevels even
@@ -332,8 +332,10 @@ export function isGoogleSigned(file: string, platform: NodeJS.Platform = process
 }
 
 // antigravity-acp comes as agy_acp_server.par with localharness_external
-// beside it (Google's download, dl.google.com/agy-extensions). Both must be
-// Google's. Beside where it really is: a link to it can be anywhere.
+// beside it (Google's download, dl.google.com/agy-extensions), or as the
+// standalone Antigravity CLI (`agy`, installed at ~/.local/bin/agy, run with
+// `agy acp`). All binaries must be signed by Google. Beside where it really
+// is: a link to it can be anywhere.
 function harnessFor(file: string): string {
   let real = file;
   try {
@@ -343,8 +345,35 @@ function harnessFor(file: string): string {
   }
   return path.join(path.dirname(real), 'localharness_external');
 }
-function isAntigravityBinary(file: string): boolean {
+export function isAntigravityCli(file: string): boolean {
+  let real = file;
+  try {
+    real = fs.realpathSync(file);
+  } catch {
+    // Non-existent path in unit tests: fall back to the given basename.
+  }
+  return /^agy(\.exe)?$/i.test(path.basename(real));
+}
+function isAntigravityPar(file: string): boolean {
   return isExecutableFile(file) && isGoogleSigned(file) && isExecutableFile(harnessFor(file)) && isGoogleSigned(harnessFor(file));
+}
+function isAntigravityBinary(file: string): boolean {
+  return isAntigravityPar(file) || (isExecutableFile(file) && isAntigravityCli(file) && isGoogleSigned(file));
+}
+
+// Antigravity CLI (`agy acp`, 1.5.x) wraps MCP tool calls as `call_mcp_tool`
+// with `{ ServerName, ToolName, Arguments }` in `rawInput` and no `_meta.mcp`.
+export function antigravityMcpCall(call: unknown): { server: string; tool: string; args?: Record<string, unknown> } | undefined {
+  if (!call || typeof call !== 'object' || Array.isArray(call)) return undefined;
+  const c = call as Record<string, unknown>;
+  if (c.name !== 'call_mcp_tool') return undefined;
+  if (c._meta && typeof c._meta === 'object' && !Array.isArray(c._meta) && (c._meta as Record<string, unknown>).is_mcp_tool_call === false) return undefined;
+  const raw = c.rawInput;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.ServerName !== 'string' || !r.ServerName.trim() || typeof r.ToolName !== 'string' || !r.ToolName.trim()) return undefined;
+  const args = r.Arguments && typeof r.Arguments === 'object' && !Array.isArray(r.Arguments) ? (r.Arguments as Record<string, unknown>) : undefined;
+  return { server: r.ServerName, tool: r.ToolName, ...(args ? { args } : {}) };
 }
 
 // Where antigravity-acp keeps its login: GEMINI_HOME, or ~/.gemini.
@@ -392,7 +421,7 @@ export function antigravityInput(raw: Record<string, unknown>, call: Record<stri
   // `mcp` comes from the caller when an earlier frame said so.
   const meta = call._meta;
   const m = Boolean(meta) && typeof meta === 'object' ? (meta as Record<string, unknown>) : {};
-  const mcp = call.mcp === true || m.is_mcp_tool_call === true || (Boolean(m.mcp) && typeof m.mcp === 'object');
+  const mcp = call.mcp === true || m.is_mcp_tool_call === true || (Boolean(m.mcp) && typeof m.mcp === 'object') || Boolean(antigravityMcpCall({ ...call, rawInput: raw }));
   if (mcp) {
     const args = raw.arguments;
     if (args && typeof args === 'object' && !Array.isArray(args)) {
@@ -413,8 +442,8 @@ export function antigravityInput(raw: Record<string, unknown>, call: Record<stri
   return { ...out };
 }
 
-// What its view_file and list_dir send (1.4.5), and each one's type.
-const ANTIGRAVITY_READ_KEYS: ReadonlyMap<string, 'string' | 'number'> = new Map([['AbsolutePath', 'string'], ['DirectoryPath', 'string'], ['StartLine', 'number'], ['EndLine', 'number']]);
+// What its view_file / read_file and list_dir send, and each one's type.
+const ANTIGRAVITY_READ_KEYS: ReadonlyMap<string, 'string' | 'number'> = new Map([['AbsolutePath', 'string'], ['DirectoryPath', 'string'], ['Path', 'string'], ['StartLine', 'number'], ['EndLine', 'number']]);
 
 const ANTIGRAVITY: AcpAgent = {
   provider: 'antigravity',
@@ -423,19 +452,24 @@ const ANTIGRAVITY: AcpAgent = {
   accountId: 'antigravity-main',
   title: 'Gemini',
   configDir: (home) => path.join(geminiHome(home), 'antigravity-acp'),
-  // Its sign-in, kept as a file (AGY_ACP_FORCE_FILE_STORAGE); only whether
-  // it exists is read.
-  loggedIn: (home) => fs.existsSync(path.join(geminiHome(home), 'antigravity-acp', 'acp_token.json')),
-  findBinary({ explicit, pathEnv }) {
+  // Its sign-in, kept as a file (AGY_ACP_FORCE_FILE_STORAGE) or in
+  // antigravity-cli's state; only whether it exists is read.
+  loggedIn: (home) =>
+    fs.existsSync(path.join(geminiHome(home), 'antigravity-acp', 'acp_token.json')) ||
+    fs.existsSync(path.join(geminiHome(home), 'antigravity-cli', 'jetski_state.pbtxt')),
+  findBinary({ explicit, home, pathEnv }) {
     if (explicit) return path.isAbsolute(explicit) && isAntigravityBinary(explicit) ? explicit : undefined;
+    for (const candidate of [path.join(home, '.local', 'bin', 'agy'), onPath('agy', pathEnv)]) {
+      if (candidate && isAntigravityBinary(candidate)) return candidate;
+    }
     const found = onPath('agy_acp_server.par', pathEnv);
     return found && isAntigravityBinary(found) ? found : undefined;
   },
-  args: () => [],
+  args: (run) => (run?.binary && isAntigravityCli(run.binary) ? ['acp'] : []),
   // Google's download has no updater: a new version is a new download.
   updateArgs: [],
   // A key in the runner's environment would be used instead of the Google
-  // sign-in, so they're taken out. The harness is the one beside the server.
+  // sign-in, so they're taken out. The harness is the one beside the PAR server.
   env: (o = {}) => ({
     GEMINI_API_KEY: undefined,
     GOOGLE_API_KEY: undefined,
@@ -443,9 +477,9 @@ const ANTIGRAVITY: AcpAgent = {
     GOOGLE_APPLICATION_CREDENTIALS: undefined,
     AGY_ACP_FORCE_FILE_STORAGE: '1',
     PYTHONUNBUFFERED: '1',
-    ...(o.binary ? { ANTIGRAVITY_HARNESS_PATH: harnessFor(o.binary) } : {}),
+    ...(o.binary && !isAntigravityCli(o.binary) ? { ANTIGRAVITY_HARNESS_PATH: harnessFor(o.binary) } : {}),
   }),
-  identifies: (init) => init.agentInfo?.name === 'antigravity-acp',
+  identifies: (init) => init.agentInfo?.name === 'antigravity-acp' || init.agentInfo?.name === 'Antigravity ACP Server',
   // Its default mode asks before every tool; auto_edit and yolo don't, so
   // it's never moved off it. Each request is answered from the thread's mode.
   modeFor: () => 'default',
@@ -457,16 +491,32 @@ const ANTIGRAVITY: AcpAgent = {
   readsInFolderGoAhead: ANTIGRAVITY_READ_KEYS,
   takesMcpServers: true,
   trustsRunnerMcp: true,
-  mcpConfigFiles: (home, cwd) => [path.join(geminiHome(home), 'antigravity', 'mcp_config.json'), path.join(geminiHome(home), 'antigravity-acp', 'settings.json'), path.join(geminiHome(home), 'settings.json'), path.join(cwd, '.gemini', 'settings.json')],
-  limits: { command: 'usage', read: agyLimits },
-  // An MCP tool's request says its server and tool in _meta.mcp (1.4.5).
+  mcpConfigFiles: (home, cwd) => [
+    path.join(geminiHome(home), 'antigravity', 'mcp_config.json'),
+    path.join(geminiHome(home), 'antigravity-acp', 'settings.json'),
+    path.join(geminiHome(home), 'antigravity-cli', 'settings.json'),
+    path.join(geminiHome(home), 'antigravity-cli', 'mcp_config.json'),
+    path.join(geminiHome(home), 'settings.json'),
+    path.join(cwd, '.gemini', 'settings.json'),
+  ],
+  limits: {
+    command: 'usage',
+    read: agyLimits,
+    cli: (binary) => (isAntigravityCli(binary) ? { args: ['usage', '--json'], read: agyCliLimits } : undefined),
+  },
+  // An MCP tool's request says its server and tool in _meta.mcp (1.4.5), or in
+  // call_mcp_tool's rawInput ({ ServerName, ToolName }) on `agy acp` (1.5.x).
   mcpToolName(call) {
     const meta = (call as { _meta?: unknown })._meta;
-    if (!meta || typeof meta !== 'object') return undefined;
-    const m = meta as Record<string, unknown>;
-    const mcp = m.mcp as Record<string, unknown> | undefined;
-    if (m.is_mcp_tool_call !== true || !mcp || typeof mcp.server !== 'string' || typeof mcp.tool !== 'string' || !mcp.server.trim() || !mcp.tool.trim()) return undefined;
-    return `${mcp.server}__${mcp.tool}`;
+    if (meta && typeof meta === 'object') {
+      const m = meta as Record<string, unknown>;
+      const mcp = m.mcp as Record<string, unknown> | undefined;
+      if (m.is_mcp_tool_call === true && mcp && typeof mcp.server === 'string' && typeof mcp.tool === 'string' && mcp.server.trim() && mcp.tool.trim()) {
+        return `${mcp.server}__${mcp.tool}`;
+      }
+    }
+    const wrapped = antigravityMcpCall(call);
+    return wrapped ? `${wrapped.server}__${wrapped.tool}` : undefined;
   },
 };
 

@@ -61,11 +61,35 @@ const GROUP_LINE = /^[-*]\s+\*\*\s*([^*:]+?)\s*:?\s*\*\*\s*:?\s*$/;
 const TOP_BULLET = /^[-*]\s/;
 
 type Found = { span: 'weekly' | 'five_hour'; remaining: number; resetsAt?: string };
+type UsageGroup = { name: string; windows: Found[] };
+
+function groupsToUsage(groups: UsageGroup[]): AgyUsage | undefined {
+  // Exactly one group of Gemini models, or which decides the room isn't clear.
+  const gemini = groups.filter((x) => /\bgemini\b/i.test(x.name));
+  if (gemini.length !== 1 || !gemini[0]!.windows.length) return undefined;
+  const windows: UsageWindow[] = [];
+  const at = (f: Found) => (f.resetsAt ? { resetsAt: f.resetsAt } : {});
+  for (const f of gemini[0]!.windows) {
+    windows.push(f.span === 'five_hour' ? { kind: 'five_hour', title: '5-hour', remainingPercent: f.remaining, ...at(f) } : { kind: 'weekly', title: 'Weekly', remainingPercent: f.remaining, ...at(f) });
+  }
+  for (const x of groups) {
+    if (x === gemini[0]) continue;
+    const name = groupName(x.name);
+    for (const f of x.windows) {
+      windows.push(f.span === 'weekly' ? { kind: 'weekly_model', title: `Weekly ${name}`, remainingPercent: f.remaining, ...at(f) } : { kind: 'other', title: `5-hour ${name}`, remainingPercent: f.remaining, ...at(f) });
+    }
+  }
+  const main = windows.filter((w) => w.kind === 'five_hour' || w.kind === 'weekly');
+  const others = windows.filter((w) => !main.includes(w)).map((w) => w.title);
+  const aside = others.length ? { aside: others } : {};
+  if (main.some((w) => w.remainingPercent < 1)) return { windows, blocked: true, ...aside };
+  return main.length === 2 ? { windows, blocked: false, ...aside } : { windows, ...aside };
+}
 
 export function parseAgyUsage(text: string): AgyUsage | undefined {
   if (typeof text !== 'string' || !text) return undefined;
-  const groups: { name: string; windows: Found[] }[] = [];
-  let group: { name: string; windows: Found[] } | undefined;
+  const groups: UsageGroup[] = [];
+  let group: UsageGroup | undefined;
   for (const line of text.split(/\r?\n/)) {
     const g = GROUP_LINE.exec(line);
     if (g) {
@@ -94,26 +118,50 @@ export function parseAgyUsage(text: string): AgyUsage | undefined {
     const resetsAt = w[4] ? agyResetTime(w[4]) : undefined;
     group.windows.push({ span, remaining, ...(resetsAt ? { resetsAt } : {}) });
   }
-  // Exactly one group of Gemini models, or which decides the room isn't clear.
-  const gemini = groups.filter((x) => /\bgemini\b/i.test(x.name));
-  if (gemini.length !== 1 || !gemini[0]!.windows.length) return undefined;
-  const windows: UsageWindow[] = [];
-  const at = (f: Found) => (f.resetsAt ? { resetsAt: f.resetsAt } : {});
-  for (const f of gemini[0]!.windows) {
-    windows.push(f.span === 'five_hour' ? { kind: 'five_hour', title: '5-hour', remainingPercent: f.remaining, ...at(f) } : { kind: 'weekly', title: 'Weekly', remainingPercent: f.remaining, ...at(f) });
+  return groupsToUsage(groups);
+}
+
+// `agy usage --json` (Antigravity CLI 1.5.x): structured groups and buckets,
+// with remaining_fraction in [0, 1] and ISO reset_time (1970-01-01T00:00:00Z
+// when a bucket has not been touched yet, which is omitted).
+export function parseAgyCliUsage(text: string): AgyUsage | undefined {
+  if (typeof text !== 'string' || !text.trim()) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return undefined;
   }
-  for (const x of groups) {
-    if (x === gemini[0]) continue;
-    const name = groupName(x.name);
-    for (const f of x.windows) {
-      windows.push(f.span === 'weekly' ? { kind: 'weekly_model', title: `Weekly ${name}`, remainingPercent: f.remaining, ...at(f) } : { kind: 'other', title: `5-hour ${name}`, remainingPercent: f.remaining, ...at(f) });
+  const rawGroups = (parsed as { command?: { data?: { groups?: unknown } } } | null | undefined)?.command?.data?.groups;
+  if (!Array.isArray(rawGroups)) return undefined;
+  const groups: UsageGroup[] = [];
+  for (const g of rawGroups) {
+    if (!g || typeof g !== 'object' || Array.isArray(g)) continue;
+    const rec = g as { name?: unknown; buckets?: unknown };
+    if (typeof rec.name !== 'string' || !rec.name.trim() || !Array.isArray(rec.buckets)) continue;
+    const windows: Found[] = [];
+    for (const b of rec.buckets) {
+      if (!b || typeof b !== 'object' || Array.isArray(b)) continue;
+      const bucket = b as { window?: unknown; name?: unknown; remaining_fraction?: unknown; reset_time?: unknown };
+      const win = typeof bucket.window === 'string' ? bucket.window.trim().toLowerCase() : '';
+      const label = typeof bucket.name === 'string' ? bucket.name : '';
+      let span: Found['span'] | undefined;
+      if (win === 'weekly' || (!win && /\bweekly\b/i.test(label))) span = 'weekly';
+      else if (win === '5h' || win === 'five_hour' || (!win && /\b(five[\s-]*hours?|5[\s-]*hours?|5h)\b/i.test(label))) span = 'five_hour';
+      if (!span || windows.some((x) => x.span === span)) continue;
+      const frac = bucket.remaining_fraction;
+      if (typeof frac !== 'number' || !Number.isFinite(frac) || frac < 0 || frac > 1) continue;
+      const remaining = Math.round(frac * 1000) / 10;
+      let resetsAt: string | undefined;
+      if (typeof bucket.reset_time === 'string' && bucket.reset_time.trim()) {
+        const ms = Date.parse(bucket.reset_time);
+        if (Number.isFinite(ms) && ms > 0) resetsAt = new Date(ms).toISOString();
+      }
+      windows.push({ span, remaining, ...(resetsAt ? { resetsAt } : {}) });
     }
+    groups.push({ name: rec.name.trim(), windows });
   }
-  const main = windows.filter((w) => w.kind === 'five_hour' || w.kind === 'weekly');
-  const others = windows.filter((w) => !main.includes(w)).map((w) => w.title);
-  const aside = others.length ? { aside: others } : {};
-  if (main.some((w) => w.remainingPercent < 1)) return { windows, blocked: true, ...aside };
-  return main.length === 2 ? { windows, blocked: false, ...aside } : { windows, ...aside };
+  return groupsToUsage(groups);
 }
 
 // The plan's name from session/new's result: _meta.antigravity.tier.name
@@ -131,5 +179,11 @@ export function agyLimits(text: string, session: unknown): Extract<AdapterOutput
   const read = parseAgyUsage(text);
   if (!read) return undefined;
   const plan = agyPlan(session);
+  return { kind: 'limits', windows: read.windows, ...(read.blocked !== undefined ? { blocked: read.blocked } : {}), ...(plan ? { plan } : {}), ...(read.aside ? { aside: read.aside } : {}) };
+}
+
+export function agyCliLimits(text: string, plan?: string): Extract<AdapterOutput, { kind: 'limits' }> | undefined {
+  const read = parseAgyCliUsage(text);
+  if (!read) return undefined;
   return { kind: 'limits', windows: read.windows, ...(read.blocked !== undefined ? { blocked: read.blocked } : {}), ...(plan ? { plan } : {}), ...(read.aside ? { aside: read.aside } : {}) };
 }

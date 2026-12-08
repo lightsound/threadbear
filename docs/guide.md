@@ -1973,13 +1973,15 @@ which stay on one row with `+N` to expand when a pool has many logins). OpenCode
 free models work with no login; Cursor needs `agent login` first, and Grok
 `grok login`.
 Gemini on a Google AI plan (Pro or Ultra) runs through Google's own
-Antigravity agent, the way T3 Code does: download `agy_acp_server.par` for
-your Mac from the [ACP Registry](https://agentclientprotocol.com) (version
-1.4.5 works; 1.5.0 didn't start sessions on a Mac on 20 Nov 2026), set its
-path as `antigravityPath` in `runner.json`, and sign it in once with your
-Google account. Threadbear can't sign it in for you yet: the login shows up
-once `~/.gemini/antigravity-acp/acp_token.json` exists, which signing in
-from an ACP client that uses that folder makes. It then shows as a Gemini
+Antigravity agent: either the Antigravity CLI (`agy`, installed at
+`~/.local/bin/agy`, which exposes your plan's full model catalog including
+Claude models via `agy acp`) or the standalone `agy_acp_server.par` from the
+[ACP Registry](https://agentclientprotocol.com) (version 1.4.5 works; 1.5.0
+didn't start sessions on a Mac on 20 Nov 2026). Set its path as
+`antigravityPath` in `runner.json` if it isn't on your PATH, and sign it in
+once with your Google account. Threadbear can't sign it in for you yet: the
+login shows up once `~/.gemini/antigravity-cli/jetski_state.pbtxt` or
+`~/.gemini/antigravity-acp/acp_token.json` exists. It then shows as a Gemini
 login with your plan's models.
 Google's FAQ says using an Antigravity login from other software can get the
 account suspended, so that risk is yours. Every tool it uses asks Threadbear

@@ -4,7 +4,7 @@
 // is the only way in that doesn't read the login's token.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { agyPlan, agyResetTime, parseAgyUsage } from '../../src/adapters/acp/agy-usage.ts';
+import { agyCliLimits, agyPlan, agyResetTime, parseAgyCliUsage, parseAgyUsage } from '../../src/adapters/acp/agy-usage.ts';
 
 // antigravity-acp 1.4.5's answer on Mike's Google AI Ultra plan, 23 Nov 2026.
 const SAMPLE = `### Session Usage
@@ -109,3 +109,68 @@ test('an indented bold line with a colon is a line inside its group, not a new g
   const text = SAMPLE.replace('  - **Five Hour Limit Remaining:** 91%', '  - **Note:**\n  - **Five Hour Limit Remaining:** 91%');
   assert.deepEqual(parseAgyUsage(text)?.windows.slice(0, 2).map((w) => w.kind), ['weekly', 'five_hour']);
 });
+
+const CLI_SAMPLE = JSON.stringify({
+  command: {
+    name: 'usage',
+    data: {
+      groups: [
+        {
+          name: 'Gemini Models',
+          models: ['Gemini 4 Neon', 'Gemini 4 Carbon'],
+          buckets: [
+            { name: 'Weekly', window: 'weekly', remaining_fraction: 0.725, reset_time: '2026-12-14T08:00:00Z' },
+            { name: '5h', window: '5h', remaining_fraction: 0.91, reset_time: '2026-12-08T15:00:00Z' },
+          ],
+        },
+        {
+          name: 'Claude and GPT models',
+          models: ['Claude Opus 5.5', 'Claude Sonnet 5.5'],
+          buckets: [
+            { name: 'Weekly', window: 'weekly', remaining_fraction: 1, reset_time: '1970-01-01T00:00:00Z' },
+            { name: '5h', window: '5h', remaining_fraction: 1, reset_time: '1970-01-01T00:00:00Z' },
+          ],
+        },
+      ],
+    },
+  },
+});
+
+test('agy usage --json maps groups and buckets to windows and omits epoch-0 reset times', () => {
+  assert.deepEqual(parseAgyCliUsage(CLI_SAMPLE), {
+    windows: [
+      { kind: 'weekly', title: 'Weekly', remainingPercent: 72.5, resetsAt: '2026-12-14T08:00:00.000Z' },
+      { kind: 'five_hour', title: '5-hour', remainingPercent: 91, resetsAt: '2026-12-08T15:00:00.000Z' },
+      { kind: 'weekly_model', title: 'Weekly Claude and GPT', remainingPercent: 100 },
+      { kind: 'other', title: '5-hour Claude and GPT', remainingPercent: 100 },
+    ],
+    blocked: false,
+    aside: ['Weekly Claude and GPT', '5-hour Claude and GPT'],
+  });
+});
+
+test('agyCliLimits attaches plan and mirrors blocked semantics for Gemini vs Claude/GPT groups', () => {
+  const withPlan = agyCliLimits(CLI_SAMPLE, 'Google AI Ultra');
+  assert.equal(withPlan?.kind, 'limits');
+  assert.equal(withPlan?.plan, 'Google AI Ultra');
+  assert.equal(withPlan?.blocked, false);
+
+  const geminiDry = CLI_SAMPLE.replace('"remaining_fraction":0.91', '"remaining_fraction":0');
+  assert.equal(agyCliLimits(geminiDry)?.blocked, true);
+
+  const claudeDry = CLI_SAMPLE.replace('"remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"', '"remaining_fraction":0,"reset_time":"2026-12-14T08:00:00Z"');
+  assert.equal(agyCliLimits(claudeDry)?.blocked, false);
+});
+
+test('parseAgyCliUsage rejects malformed, empty, or ambiguous JSON cleanly', () => {
+  assert.equal(parseAgyCliUsage(''), undefined);
+  assert.equal(parseAgyCliUsage('not json'), undefined);
+  assert.equal(parseAgyCliUsage('{}'), undefined);
+  assert.equal(parseAgyCliUsage(JSON.stringify({ command: { data: { groups: [] } } })), undefined);
+  assert.equal(agyCliLimits('not json', 'Google AI Ultra'), undefined);
+  // Out-of-range remaining_fraction is dropped.
+  const badFrac = CLI_SAMPLE.replace('"remaining_fraction":0.725', '"remaining_fraction":1.5');
+  assert.deepEqual(parseAgyCliUsage(badFrac)?.windows.map((w) => w.kind), ['five_hour', 'weekly_model', 'other']);
+  assert.equal(parseAgyCliUsage(badFrac)?.blocked, undefined);
+});
+

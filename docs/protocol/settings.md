@@ -9,20 +9,22 @@ Agents that speak the [Agent Client Protocol](https://agentclientprotocol.com)
 Where one's CLI isn't installed and logged in, no account or pool of its
 appears. `runner.json`'s `cursorPath`,
 `opencodePath`, `grokPath` and `antigravityPath` set a binary by hand; otherwise each is found
-where it installs (Antigravity: an `agy_acp_server.par` on the PATH).
+where it installs (Antigravity: `~/.local/bin/agy`, `agy` on the PATH, or an `agy_acp_server.par` on the PATH).
 
 - **One login each**, per machine, ids `opencode-main`, `cursor-main`,
   `grok-main` (signed in: `~/.grok/auth.json` exists, never opened) and
-  `antigravity-main` (signed in: `$GEMINI_HOME/antigravity-acp/acp_token.json`,
-  `~/.gemini` by default, exists, never opened). No
+  `antigravity-main` (signed in: `$GEMINI_HOME/antigravity-acp/acp_token.json`
+  or `$GEMINI_HOME/antigravity-cli/jetski_state.pbtxt`, `~/.gemini` by default,
+  exists, never opened). No
   usage readings, so a pool can't move a thread by room.
 - **Which program.** The process must say it's that agent in `initialize`, or
   the thread doesn't start. `agent` is a generic name: a file only counts as
   Cursor's by where it really lives (`~/.local/share/cursor-agent/...`), and
   only as Grok's when that's named `grok` or `grok-<version>...`. Antigravity's
-  `agy_acp_server.par` and the `localharness_external` beside it must both be
-  signed by Google (team `EQHXZ8M8AV`, checked with `codesign` on a Mac), and
-  it must call itself `antigravity-acp`.
+  `agy_acp_server.par` (with the `localharness_external` beside it) or the
+  Antigravity CLI `agy` (run as `agy acp`) must be signed by Google (team
+  `EQHXZ8M8AV`, checked with `codesign` on a Mac), and it must call itself
+  `antigravity-acp` or `Antigravity ACP Server`.
 - **Asking.** Every tool comes to the runner first. OpenCode gets `*: ask` as
   inline config, with `OPENCODE_DISABLE_PROJECT_CONFIG=1` (and 2's
   `OPENCODE_CONFIG_PROJECT_DISABLE=1`), `OPENCODE_CONFIG` blanked, a config
@@ -91,39 +93,48 @@ where it installs (Antigravity: an `agy_acp_server.par` on the PATH).
   `use_tool` naming `<server>__<tool>`: one of the session's own
   `threadbear__` tools is allowed as it comes, as the MCP server gates it. A
   rejected call ends Grok's turn (`stopReason: "cancelled"`).
-- **Antigravity** (Google's `antigravity-acp`, shown as Gemini) asks before
+- **Antigravity** (Google's `agy` CLI running `agy acp` as `Antigravity ACP
+  Server`, or legacy `antigravity-acp`, shown as Gemini) asks before
   every tool in its `default` mode, so it's never moved off it (`auto_edit`
   and `yolo` would approve by themselves), and each request is answered from
   the thread's mode. A read whose files are all inside the thread's folder
-  (as the disk has them, links followed) goes ahead without a card. It writes
-  `skills/system/run-workflow/SKILL.md` into the folder its session opens in,
-  so each session (new or resumed) opens in an empty temp folder of its own,
-  removed when the session ends, with the thread's folder in
-  `additionalDirectories`, and the first message says where the work is. Its
-  shell tool's `CommandLine` and `Cwd` are read as `command` and `cwd`, and
-  its MCP calls say `_meta.mcp: { server, tool }`. Keys for Google's API in
-  the runner's environment are blanked, so its Google sign-in is what's used.
-  It has no updater, so Update does nothing for it.
+  (as the disk has them, links followed) goes ahead without a card. Legacy
+  `agy_acp_server.par` writes `skills/system/run-workflow/SKILL.md` into the
+  folder its session opens in, so each session (new or resumed) opens in an
+  empty temp folder of its own, removed when the session ends, with the
+  thread's folder in `additionalDirectories`, and the first message says
+  where the work is. Its shell tool's `CommandLine` and `Cwd` are read as
+  `command` and `cwd`. Its MCP calls say `_meta.mcp: { server, tool }`
+  (`antigravity-acp`) or run through `call_mcp_tool` with `rawInput: {
+  ServerName, ToolName, Arguments }` (`agy acp`), which the normalizer
+  unwraps to `mcp__<ServerName>__<ToolName>`. Keys for Google's API in the
+  runner's environment are blanked, so its Google sign-in is what's used. It
+  has no updater, so Update does nothing for it.
 - **Gemini's plan usage** (since 23 Nov 2026). Antigravity's turns carry no
-  usage reading, so the runner reads the Google plan's quota itself with the
-  server's own `/usage` command, which it answers in its ACP layer with no
-  model turn and no quota spent: a short-lived process in an empty temp folder
-  (`session/new`, then `session/prompt` with the text `/usage` only if the
-  session's `available_commands_update` lists `usage`, then `session/close`).
+  usage reading, so the runner reads the Google plan's quota itself: on
+  `agy` CLI, by running `agy usage --json` (structured `command.data.groups`
+  buckets; epoch-zero `reset_time` omitted) and carrying the plan name last
+  seen from `session/new`'s `_meta.antigravity.tier.name`; on legacy
+  `agy_acp_server.par`, with the server's own `/usage` command, which it
+  answers in its ACP layer with no model turn and no quota spent: a
+  short-lived process in an empty temp folder (`session/new`, then
+  `session/prompt` with the text `/usage` only if the session's
+  `available_commands_update` lists `usage`, then `session/close`).
   It's read a minute after the runner starts, whenever its last reading or
   try is 10 minutes old (`LIMITS_POLL_MS`), and 5 seconds after a Gemini turn
-  ends, at most every 2 minutes (`runner/src/limit-recheck.ts`). The answer
-  is markdown, not a contract (`runner/src/adapters/acp/agy-usage.ts`): the
+  ends, at most every 2 minutes (`runner/src/limit-recheck.ts`). Both formats
+  map into the same windows (`runner/src/adapters/acp/agy-usage.ts`): the
   "Gemini Models" group's weekly and 5-hour lines become the login's
   `weekly` and `five_hour` windows (remaining percent, resets read only when
-  they say UTC), which decide its room as Claude's and Codex's do, with
-  `blocked` when either is under 1%. Any other group ("Claude and GPT
-  models") adds a `weekly_model` window, `Weekly <group>`, and an `other`
-  one, `5-hour <group>`, which never decide it: nor when a block ends, nor
-  whether a login a turn ran dry is back. `plan` is session/new's
-  `_meta.antigravity.tier.name` ("Google AI Ultra"), sent only with a reading. An answer that doesn't
-  read, or no Gemini group (or two), is no reading: nothing is recorded and
-  nothing is shown as an error. The login's token is never read.
+  they say UTC in markdown or valid non-epoch ISO timestamps in JSON), which
+  decide its room as Claude's and Codex's do, with `blocked` when either is
+  under 1%. Any other group ("Claude and GPT models") adds a `weekly_model`
+  window, `Weekly <group>`, and an `other` one, `5-hour <group>`, which never
+  decide it: nor when a block ends, nor whether a login a turn ran dry is
+  back. `plan` is session/new's `_meta.antigravity.tier.name` ("Google AI
+  Ultra"), sent only with a reading. An answer that doesn't read, or no
+  Gemini group (or two), is no reading: nothing is recorded and nothing is
+  shown as an error. The login's token is never read.
 - **Cursor's plan usage** (since 29 Nov 2026). With a Cursor user API key in
   `<data dir>/secrets/cursor-api-key` (or `CURSOR_API_KEY`), the runner trades
   it for a token at api2.cursor.sh and asks the dashboard's usage, plan and
