@@ -1980,8 +1980,9 @@ Claude models via `agy acp`) or the standalone `agy_acp_server.par` from the
 didn't start sessions on a Mac on 20 Nov 2026). Set its path as
 `antigravityPath` in `runner.json` if it isn't on your PATH, and sign it in
 once with your Google account. Threadbear can't sign it in for you yet: the
-login shows up once `~/.gemini/antigravity-cli/jetski_state.pbtxt` or
-`~/.gemini/antigravity-acp/acp_token.json` exists. It then shows as a Gemini
+login shows up once `~/.gemini/antigravity-cli/cache/onboarding.json` (for
+`agy`) or `~/.gemini/antigravity-acp/acp_token.json` (for the PAR server)
+exists. It then shows as a Gemini
 login with your plan's models.
 Google's FAQ says using an Antigravity login from other software can get the
 account suspended, so that risk is yours. Every tool it uses asks Threadbear

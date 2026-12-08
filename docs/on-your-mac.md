@@ -1134,10 +1134,13 @@ output cannot renew image work. Rejected oversized output imports no images.
   still asks before running: `~/.cursor/mcp.json`,
   `~/.config/opencode/opencode.json` (or `.jsonc`), `~/.grok/config.toml`,
   and `$GEMINI_HOME`'s `settings.json`, `config/mcp_config.json`,
-  `config/plugins/*/mcp_config.json`, `antigravity/mcp_config.json` and
-  `antigravity-acp/settings.json`, plus `.gemini/settings.json`,
-  `.agents/mcp_config.json` and `.agents/plugins/*/mcp_config.json` in the
-  thread's folder (and each other tool's copy in the folder). OpenCode itself reads
+  `config/plugins/*/mcp_config.json`, `config/plugins.json` (and any plugin
+  directories it lists or inherits), `antigravity/mcp_config.json` and
+  `antigravity-acp/settings.json`, plus `.gemini/settings.json` in the thread's
+  folder and `.agents/`, `.agent/`, `_agents/`, `_agent/` (`mcp_config.json`,
+  `plugins/*/mcp_config.json`, and `plugins.json` entries/inherits) from the
+  thread's folder up to its git repository root (and each other tool's copy in
+  the folder). OpenCode itself reads
   `~/.config/opencode` and, as it does anywhere, your `~/.claude/skills`; a
   folder's own OpenCode config and plugins are turned off. To show OpenCode's
   tokens and estimated API spend in Usage, `runner/src/token-tally.ts` also
@@ -1158,8 +1161,9 @@ output cannot renew image work. Rejected oversized output imports no images.
   own Grok and Claude hooks.
 - Whether `~/.local/bin/agy`, `agy` or `agy_acp_server.par` on your PATH
   exists and where it really leads, whether `$GEMINI_HOME/antigravity-acp/acp_token.json`
-  or `$GEMINI_HOME/antigravity-cli/jetski_state.pbtxt` (`~/.gemini` by
-  default) exists (never opened), and on an Antigravity thread whether its
+  (for the PAR server) or `$GEMINI_HOME/antigravity-cli/cache/onboarding.json`
+  (for `agy`, `~/.gemini` by default) exists (never opened), and on an
+  Antigravity thread whether its
   own `$GEMINI_HOME/antigravity-acp/brain/<sessionId>/mcp` directory exists
   (never opened, so Antigravity can read its lazy MCP tool schemas without
   tripping an outside-folder approval). Antigravity itself reads and writes

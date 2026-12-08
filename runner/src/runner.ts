@@ -86,7 +86,7 @@ import { decidingWindows, MIN_ROOM_PERCENT, pickAccount as pickByRoom, type Usag
 import { FUNDED_DETAIL } from './adapters/acp/grok-billing.ts';
 import { outOfUsage } from './adapters/acp/connection.ts';
 import { RUNNER_VERSION, expandHome, paths, peekRunnerJson, type Config } from './config.ts';
-import { UNKNOWN_WAIT_MS, limitWhy, loginOk, nextLogin, pickInPool, poolAccounts } from './pools.ts';
+import { UNKNOWN_WAIT_MS, limitWhy, nextLogin, pickInPool, poolAccounts } from './pools.ts';
 import { copyImageInto, copyVideoInto, imageRefFor, importImageInto, placeVideoPaths, type PhoneVideoInput } from './media.ts';
 import { ImportQuota } from './media-quota.ts';
 import { isDirectory } from './fsutil.ts';
@@ -138,7 +138,7 @@ import { CARRY_ON_BACK, CARRY_ON_MOVED, CARRY_ON_NETWORK, CARRY_ON_RESTART, CARR
 export { CARRY_ON_BACK, CARRY_ON_MOVED, CARRY_ON_NETWORK, CARRY_ON_RESTART, CARRY_ON_SIGNED_OUT, CARRY_ON_TOKEN, NET_CARRY_ON_MAX, NET_PROBE_FIRST_MS, NET_PROBE_MAX_MS, NET_WAIT_MAX_MS, STOPPED_CARRY_ON_MAX_AGE_MS, STOPPED_WORK_WAKES, STOPPED_WORK_WAKE_MAX_AGE_MS, WROTE_INSTEAD, isCarryOn, stoppedWorkMessage };
 import { TITLE_PROMPT, askedLine, checkImages, checkVideos, cleanTitle, fromMike, isAutomaticInput, matchAnswers, oneLine, scheduledMessageId, titleFrom, userMessage } from './runner/messages.ts';
 export { TITLE_PROMPT, askedLine, checkImages, cleanTitle, fromMike, isAutomaticInput, matchAnswers, oneLine, scheduledMessageId, titleFrom, userMessage };
-import { effortTitle, explicitModelKind, isClaudeModel, modelAccounts, modelRow, modelTitle, ModelListsPending } from './runner/models.ts';
+import { accountRoomForModel, effortTitle, explicitModelKind, isClaudeModel, modelAccounts, modelLoginOk, modelRow, modelTitle, ModelListsPending } from './runner/models.ts';
 export { effortTitle, isClaudeModel, modelRow, modelTitle };
 import { newRuntime } from './runner/runtime.ts';
 export { newRuntime };
@@ -1208,7 +1208,16 @@ export class Runner {
     // made outside Threadbear lifts it (limit-recheck.ts).
     if (this.usage) {
       const usage = this.usage;
-      this.limitRecheck = new LimitRecheck({ clock: this.clock, log: this.log, accounts: () => this.safeAccounts(), adapters: this.adapters, record: (id, r) => this.recordReading(usage, id, r), dry: (id) => (this.ranDry.get(id) ?? 0) > this.clock.now() });
+      this.limitRecheck = new LimitRecheck({
+        clock: this.clock,
+        log: this.log,
+        accounts: () => this.safeAccounts(),
+        adapters: this.adapters,
+        record: (id, r) => this.recordReading(usage, id, r),
+        dry: (id) => (this.ranDry.get(id) ?? 0) > this.clock.now(),
+        onAuthRefused: (id, msg) => this.signIn?.noteRefused(id, refusalHoldMs(msg)),
+        onAuthWorked: (id) => this.signIn?.noteWorked(id),
+      });
       this.limitRecheck.start();
     }
     let { records, broken } = this.store.loadAll();
@@ -5145,12 +5154,14 @@ export class Runner {
     const eligible = this.poolTurnAccounts(rec, pool, accounts, deferred);
     const current = accounts.find((a) => a.id === rec.accountId);
     const inPool = pool.accountIds.includes(rec.accountId);
-    if (current && eligible.includes(current) && inPool && loginOk(current)) {
+    const now = this.clock.now();
+    const threadModel = rec.model ?? current?.defaultModel;
+    if (current && eligible.includes(current) && inPool && modelLoginOk(current, threadModel, now)) {
       if (this.needsScheduledFallback(rec, current)) this.moveLogin(st, current, `${rec.model ?? current.defaultModel ?? 'The default model'} is unavailable on ${current.title}`);
       return;
     }
-    const now = this.clock.now();
-    const next = nextLogin(pool, eligible, rec, now, (id) => this.dryUntil(id));
+    const roomOf = threadModel ? (a: Account) => accountRoomForModel(a, threadModel, now) : undefined;
+    const next = nextLogin(pool, eligible, rec, now, (id) => this.dryUntil(id), roomOf);
     if ('waitUntil' in next) {
       if (deferred && accounts.some((a) => pool.accountIds.includes(a.id) && !a.signedOut && !a.planEnded)) {
         return this.poolRoomWait(rec, pool, accounts, now, true);

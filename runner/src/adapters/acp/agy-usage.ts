@@ -26,7 +26,7 @@ import type { AdapterOutput } from '../types.ts';
 // blocked is left out when it can't be told: only one of the two Gemini
 // windows read, and it has room (the other might be the one at its limit).
 // aside: the other groups' windows' titles, which never decide it.
-export type AgyUsage = { windows: UsageWindow[]; blocked?: boolean; aside?: string[] };
+export type AgyUsage = { windows: UsageWindow[]; blocked?: boolean; blockedUntil?: number; aside?: string[] };
 
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 
@@ -63,7 +63,19 @@ const TOP_BULLET = /^[-*]\s/;
 type Found = { span: 'weekly' | 'five_hour'; remaining: number; resetsAt?: string };
 type UsageGroup = { name: string; windows: Found[] };
 
-function groupsToUsage(groups: UsageGroup[]): AgyUsage | undefined {
+function groupResetMs(group: UsageGroup): number | undefined {
+  const dry = group.windows.filter((w) => w.remaining < 1);
+  if (!dry.length) return undefined;
+  const times = dry.map((w) => (w.resetsAt ? Date.parse(w.resetsAt) : NaN));
+  if (times.some((t) => !Number.isFinite(t))) return undefined;
+  return Math.max(...times);
+}
+
+// `multiGroup` is true for `agy usage --json` (Antigravity CLI), where both
+// Gemini and Claude/GPT models are runnable on the same login: the whole login
+// is only blocked when every active group is at its limit, and per-model quota
+// checks (runner/models.ts) gate each model against its own group's windows.
+function groupsToUsage(groups: UsageGroup[], multiGroup = false): AgyUsage | undefined {
   // Exactly one group of Gemini models, or which decides the room isn't clear.
   const gemini = groups.filter((x) => /\bgemini\b/i.test(x.name));
   if (gemini.length !== 1 || !gemini[0]!.windows.length) return undefined;
@@ -82,6 +94,22 @@ function groupsToUsage(groups: UsageGroup[]): AgyUsage | undefined {
   const main = windows.filter((w) => w.kind === 'five_hour' || w.kind === 'weekly');
   const others = windows.filter((w) => !main.includes(w)).map((w) => w.title);
   const aside = others.length ? { aside: others } : {};
+  const active = groups.filter((g) => g.windows.length > 0);
+  if (multiGroup && active.length > 1) {
+    const isDry = (g: UsageGroup) => g.windows.some((w) => w.remaining < 1);
+    const isOpen = (g: UsageGroup) => g.windows.length === 2 && g.windows.every((w) => w.remaining >= 1);
+    if (active.every(isDry)) {
+      const resets = active.map(groupResetMs);
+      if (resets.every((t): t is number => t !== undefined)) {
+        // Unblock as soon as the earliest dry group resets, rather than
+        // waiting for every group via UsageStore's Math.max over deciding windows.
+        return { windows, blocked: true, blockedUntil: Math.min(...resets), aside: windows.map((w) => w.title) };
+      }
+      return { windows, blocked: true, ...aside };
+    }
+    if (active.some(isOpen)) return { windows, blocked: false, ...aside };
+    return { windows, ...aside };
+  }
   if (main.some((w) => w.remainingPercent < 1)) return { windows, blocked: true, ...aside };
   return main.length === 2 ? { windows, blocked: false, ...aside } : { windows, ...aside };
 }
@@ -161,7 +189,7 @@ export function parseAgyCliUsage(text: string): AgyUsage | undefined {
     }
     groups.push({ name: rec.name.trim(), windows });
   }
-  return groupsToUsage(groups);
+  return groupsToUsage(groups, true);
 }
 
 // The plan's name from session/new's result: _meta.antigravity.tier.name
@@ -185,5 +213,12 @@ export function agyLimits(text: string, session: unknown): Extract<AdapterOutput
 export function agyCliLimits(text: string, plan?: string): Extract<AdapterOutput, { kind: 'limits' }> | undefined {
   const read = parseAgyCliUsage(text);
   if (!read) return undefined;
-  return { kind: 'limits', windows: read.windows, ...(read.blocked !== undefined ? { blocked: read.blocked } : {}), ...(plan ? { plan } : {}), ...(read.aside ? { aside: read.aside } : {}) };
+  return {
+    kind: 'limits',
+    windows: read.windows,
+    ...(read.blocked !== undefined ? { blocked: read.blocked } : {}),
+    ...(read.blockedUntil !== undefined ? { blockedUntil: read.blockedUntil } : {}),
+    ...(plan ? { plan } : {}),
+    ...(read.aside ? { aside: read.aside } : {}),
+  };
 }

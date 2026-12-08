@@ -540,3 +540,46 @@ test('refreshNow reads eligible logins in parallel, respects soft vs force coold
   await r.refreshNow({ force: true });
   assert.deepEqual(reads, ['codex-stale', 'codex-fresh', 'codex-stale', 'codex-fresh']);
 });
+
+test('LimitRecheck reports auth failures to onAuthRefused, clears on success, and forwards blockedUntil', async () => {
+  const clock = new FakeClock(T0);
+  const agyAccount = gemini({ week: 80 });
+  let failAuth = true;
+  const refused: string[] = [];
+  const worked: string[] = [];
+  const recorded: { id: string; blocked?: boolean; blockedUntil?: number }[] = [];
+  const adapter = {
+    provider: 'antigravity',
+    limitsPollMs: POLL,
+    readLimits: async () => {
+      if (failAuth) throw Object.assign(new Error('You are not logged into Antigravity.'), { errorKind: 'auth' });
+      return {
+        kind: 'limits' as const,
+        windows: [{ kind: 'weekly' as const, title: 'Weekly', remainingPercent: 0 }],
+        blocked: true,
+        blockedUntil: T0 + 3600_000,
+      };
+    },
+  } as unknown as AgentAdapter;
+
+  const r = new LimitRecheck({
+    clock,
+    log: nullLogger,
+    accounts: () => [agyAccount],
+    adapters: { antigravity: adapter },
+    record: (id, reading) => recorded.push({ id, blocked: reading.blocked, blockedUntil: reading.blockedUntil }),
+    onAuthRefused: (id) => refused.push(id),
+    onAuthWorked: (id) => worked.push(id),
+  });
+
+  await r.refreshNow({ force: true });
+  assert.deepEqual(refused, ['antigravity-main']);
+  assert.deepEqual(worked, []);
+
+  failAuth = false;
+  clock.advance(FORCE_REFRESH_COOLDOWN_MS + 1);
+  await r.refreshNow({ force: true });
+  assert.deepEqual(worked, ['antigravity-main']);
+  assert.deepEqual(recorded, [{ id: 'antigravity-main', blocked: true, blockedUntil: T0 + 3600_000 }]);
+  r.stop();
+});

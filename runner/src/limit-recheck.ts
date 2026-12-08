@@ -92,6 +92,10 @@ export type LimitRecheckDeps = {
   record: (accountId: string, reading: UsageReading) => void;
   // Whether the runner holds a login out after a turn ran it dry.
   dry?: (accountId: string) => boolean;
+  // A limit probe rejected as signed out (e.g. `agy usage --json` after /logout),
+  // or succeeded after an earlier refusal.
+  onAuthRefused?: (accountId: string, message?: string) => void;
+  onAuthWorked?: (accountId: string) => void;
 };
 
 export class LimitRecheck {
@@ -221,6 +225,7 @@ export class LimitRecheck {
         if (this.stopped) return;
         this.failures.delete(account.id);
         if (!l) return;
+        this.deps.onAuthWorked?.(account.id);
         // A turn's reading or a reset's that landed while this one was
         // out is newer than what it saw: keep that, drop this.
         const current = this.deps.accounts().find((a) => a.id === account.id);
@@ -230,6 +235,7 @@ export class LimitRecheck {
           windows: l.windows,
           full: true,
           ...(l.blocked !== undefined ? { blocked: l.blocked } : {}),
+          ...(l.blockedUntil !== undefined ? { blockedUntil: l.blockedUntil } : {}),
           ...(l.plan ? { plan: l.plan } : {}),
           // The account's own email (Cursor's GetMe), which names its row.
           ...(l.email ? { email: l.email } : {}),
@@ -239,6 +245,9 @@ export class LimitRecheck {
         if (polled) this.deps.log.debug("read a login's plan usage", { accountId: account.id, windows: l.windows.length });
         else this.deps.log.info(before === undefined ? "read a login's limits for the first time" : 'read a login that was out of room again', { accountId: account.id, blocked: l.blocked ?? null });
       } catch (e) {
+        if ((e as { errorKind?: unknown } | null)?.errorKind === 'auth') {
+          this.deps.onAuthRefused?.(account.id, e instanceof Error ? e.message : String(e));
+        }
         const n = (this.failures.get(account.id) ?? 0) + 1;
         this.failures.set(account.id, n);
         if (n === 1 && !this.stopped) {

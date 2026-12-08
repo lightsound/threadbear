@@ -447,6 +447,9 @@ export function antigravityInput(raw: Record<string, unknown>, call: Record<stri
 // What its view_file / read_file and list_dir send, and each one's type.
 const ANTIGRAVITY_READ_KEYS: ReadonlyMap<string, 'string' | 'number'> = new Map([['AbsolutePath', 'string'], ['DirectoryPath', 'string'], ['Path', 'string'], ['StartLine', 'number'], ['EndLine', 'number']]);
 
+const AGY_WORKSPACE_ROOTS = ['.agents', '.agent', '_agents', '_agent'] as const;
+const MAX_PLUGINS_JSON_DEPTH = 8;
+
 // Each plugin's mcp_config.json under a `plugins/` root. Fails closed (returns
 // the directory itself so configShadowsServer treats an unreadable dir as
 // shadowed) if the directory exists but cannot be listed.
@@ -468,6 +471,106 @@ function pluginMcpConfigs(pluginsDir: string): string[] {
   return out;
 }
 
+// Walks from `cwd` up to the repository root (the first ancestor containing
+// `.git`, inclusive). Outside a git repository, returns just `[cwd]`.
+function workspaceAncestors(cwd: string): string[] {
+  const start = path.resolve(cwd);
+  const dirs: string[] = [];
+  let cur = start;
+  for (;;) {
+    dirs.push(cur);
+    if (fs.existsSync(path.join(cur, '.git'))) return dirs;
+    const parent = path.dirname(cur);
+    if (parent === cur) return [start];
+    cur = parent;
+  }
+}
+
+function resolveManifestPaths(raw: string, baseDir: string, repoRoot: string, home: string): string[] {
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+  if (trimmed === '~') return [home];
+  if (trimmed.startsWith('~/')) return [path.join(home, trimmed.slice(2))];
+  if (path.isAbsolute(trimmed)) return [trimmed];
+  const fromBase = path.resolve(baseDir, trimmed);
+  const fromRoot = path.resolve(repoRoot, trimmed);
+  return fromBase === fromRoot ? [fromBase] : [fromBase, fromRoot];
+}
+
+// Follows Antigravity's `plugins.json` (`entries` and `inherits`) to find any
+// registered plugin `mcp_config.json` files. Fails closed (returns a directory
+// or unreadable path so `configShadowsServer` treats it as shadowed) when an
+// existing `plugins.json` cannot be read, cannot be parsed, or nests too deep.
+function pluginsJsonMcpConfigs(
+  filePath: string,
+  baseDir: string,
+  repoRoot: string,
+  home: string,
+  visited = new Set<string>(),
+  depth = 0,
+): string[] {
+  const failClosed = () => [path.dirname(filePath)];
+  if (depth > MAX_PLUGINS_JSON_DEPTH) return failClosed();
+  let raw: string;
+  try {
+    raw = fs.readFileSync(filePath, 'utf8');
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException | undefined)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return [];
+    return [filePath];
+  }
+  if (!raw.trim()) return [];
+  let key = path.resolve(filePath);
+  try {
+    key = fs.realpathSync(filePath);
+  } catch {
+    // Keep the resolved path when realpath fails.
+  }
+  if (visited.has(key)) return [];
+  visited.add(key);
+
+  let doc: unknown;
+  try {
+    doc = JSON.parse(raw);
+  } catch {
+    return failClosed();
+  }
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return failClosed();
+  const obj = doc as { entries?: unknown; inherits?: unknown };
+  const out: string[] = [];
+
+  if (obj.entries !== undefined) {
+    if (!Array.isArray(obj.entries)) return failClosed();
+    for (const item of obj.entries) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return failClosed();
+      const rec = item as { path?: unknown; include_only?: unknown };
+      if (typeof rec.path !== 'string' || !rec.path.trim()) return failClosed();
+      for (const dir of resolveManifestPaths(rec.path, baseDir, repoRoot, home)) {
+        out.push(path.join(dir, 'mcp_config.json'), ...pluginMcpConfigs(dir));
+        if (Array.isArray(rec.include_only)) {
+          for (const sub of rec.include_only) {
+            if (typeof sub === 'string' && sub.trim()) out.push(path.join(dir, sub.trim(), 'mcp_config.json'));
+          }
+        }
+      }
+    }
+  }
+
+  if (obj.inherits !== undefined) {
+    if (!Array.isArray(obj.inherits)) return failClosed();
+    for (const item of obj.inherits) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return failClosed();
+      const rec = item as { path?: unknown };
+      if (typeof rec.path !== 'string' || !rec.path.trim()) return failClosed();
+      for (const parentFile of resolveManifestPaths(rec.path, baseDir, repoRoot, home)) {
+        out.push(...pluginsJsonMcpConfigs(parentFile, path.dirname(parentFile), repoRoot, home, visited, depth + 1));
+      }
+    }
+  }
+
+  return out;
+}
+
 const ANTIGRAVITY: AcpAgent = {
   provider: 'antigravity',
   movesAskedCalls: true,
@@ -476,10 +579,13 @@ const ANTIGRAVITY: AcpAgent = {
   title: 'Gemini',
   configDir: (home) => path.join(geminiHome(home), 'antigravity-acp'),
   // Its sign-in, kept as a file (AGY_ACP_FORCE_FILE_STORAGE) for the PAR
-  // server or in antigravity-cli's state for `agy`; only whether it exists is
-  // read. When the binary is known, check the state that binary uses.
+  // server; `agy` keeps its OAuth token in the OS keyring (which Threadbear
+  // never reads), so `cache/onboarding.json` (written once onboarding
+  // completes, never opened) gates initial discovery like Cursor's
+  // cli-config.json, while live sign-outs (`/logout`) are caught by
+  // SignInState when `agy` refuses auth on a turn or `agy usage --json`.
   loggedIn: (home, binary) => {
-    const cli = path.join(geminiHome(home), 'antigravity-cli', 'jetski_state.pbtxt');
+    const cli = path.join(geminiHome(home), 'antigravity-cli', 'cache', 'onboarding.json');
     const par = path.join(geminiHome(home), 'antigravity-acp', 'acp_token.json');
     if (binary) return fs.existsSync(isAntigravityCli(binary) ? cli : par);
     return fs.existsSync(par) || fs.existsSync(cli);
@@ -520,16 +626,29 @@ const ANTIGRAVITY: AcpAgent = {
   trustsRunnerMcp: true,
   mcpConfigFiles: (home, cwd) => {
     const gHome = geminiHome(home);
-    return [
-      path.join(gHome, 'config', 'mcp_config.json'),
-      ...pluginMcpConfigs(path.join(gHome, 'config', 'plugins')),
+    const globalConfigDir = path.join(gHome, 'config');
+    const files: string[] = [
+      path.join(globalConfigDir, 'mcp_config.json'),
+      ...pluginMcpConfigs(path.join(globalConfigDir, 'plugins')),
+      ...pluginsJsonMcpConfigs(path.join(globalConfigDir, 'plugins.json'), globalConfigDir, globalConfigDir, home),
       path.join(gHome, 'antigravity', 'mcp_config.json'),
       path.join(gHome, 'antigravity-acp', 'settings.json'),
       path.join(gHome, 'settings.json'),
       path.join(cwd, '.gemini', 'settings.json'),
-      path.join(cwd, '.agents', 'mcp_config.json'),
-      ...pluginMcpConfigs(path.join(cwd, '.agents', 'plugins')),
     ];
+    const ancestors = workspaceAncestors(cwd);
+    const repoRoot = ancestors[ancestors.length - 1] ?? path.resolve(cwd);
+    for (const dir of ancestors) {
+      for (const dotDir of AGY_WORKSPACE_ROOTS) {
+        const root = path.join(dir, dotDir);
+        files.push(
+          path.join(root, 'mcp_config.json'),
+          ...pluginMcpConfigs(path.join(root, 'plugins')),
+          ...pluginsJsonMcpConfigs(path.join(root, 'plugins.json'), dir, repoRoot, home),
+        );
+      }
+    }
+    return [...new Set(files)];
   },
   limits: {
     command: 'usage',

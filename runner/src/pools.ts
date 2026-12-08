@@ -190,7 +190,7 @@ export function poolAccounts(pool: Pool, accounts: Account[]): Account[] {
 // login) wins a tie, and is taken when its usage isn't known, as
 // pickAccount does: nothing says another has more room. undefined when
 // none has room. `exclude` leaves logins out (the one that just ran dry).
-type LoginPick = { provider: Provider; exclude?: string[]; current?: string; prefer?: string; now?: number };
+type LoginPick = { provider: Provider; exclude?: string[]; current?: string; prefer?: string; now?: number; roomOf?: (a: Account) => number | undefined };
 
 export function pickInPool(pool: Pool, accounts: Account[], o: LoginPick): string | undefined {
   const members = poolAccounts(pool, accounts);
@@ -199,15 +199,21 @@ export function pickInPool(pool: Pool, accounts: Account[], o: LoginPick): strin
 }
 
 export function pickLogin(accounts: Account[], o: LoginPick): string | undefined {
+  const roomFor = o.roomOf ?? accountRoom;
+  const ok = (a: Account) => {
+    if (loginOut(a)) return false;
+    const r = roomFor(a);
+    return r === undefined || r >= MIN_ROOM_PERCENT;
+  };
   const members = accounts.filter((a) => a.provider === o.provider && !o.exclude?.includes(a.id));
   const current = members.find((a) => a.id === o.current);
-  if (current && loginOk(current)) return current.id;
+  if (current && ok(current)) return current.id;
   const preferred = members.find((a) => a.id === o.prefer && !loginOut(a));
-  if (preferred && accountRoom(preferred) === undefined) return preferred.id;
+  if (preferred && roomFor(preferred) === undefined) return preferred.id;
   const now = o.now ?? Date.now();
   let best: { id: string; room: number; reset: number } | undefined;
   for (const a of members) {
-    const room = accountRoom(a);
+    const room = roomFor(a);
     if (loginOut(a) || room === undefined || room < MIN_ROOM_PERCENT) continue;
     const reset = weeklyReset(a, now);
     const better = !best
@@ -216,7 +222,7 @@ export function pickLogin(accounts: Account[], o: LoginPick): string | undefined
     if (better) best = { id: a.id, room, reset };
   }
   if (best) return best.id;
-  return members.find((a) => !loginOut(a) && accountRoom(a) === undefined)?.id;
+  return members.find((a) => !loginOut(a) && roomFor(a) === undefined)?.id;
 }
 
 // When a login's weekly window resets, to the minute so two read a few
@@ -249,14 +255,15 @@ export function nextLogin(
   thread: { accountId: string; provider: Provider },
   now: number,
   dryUntil?: (id: string) => number | undefined,
+  roomOf?: (a: Account) => number | undefined,
 ): NextLogin {
   const members = poolAccounts(pool, accounts);
-  const same = pickInPool(pool, accounts, { provider: thread.provider, exclude: [thread.accountId], now });
+  const same = pickInPool(pool, accounts, { provider: thread.provider, exclude: [thread.accountId], now, ...(roomOf ? { roomOf } : {}) });
   if (same) return { accountId: same, provider: thread.provider };
   for (const backup of [false, true]) {
     const tier = members.filter((a) => isBackup(pool, a) === backup);
     for (const provider of poolProviders(pool, tier).filter((p) => p !== thread.provider)) {
-      const id = pickLogin(tier, { provider, now });
+      const id = pickLogin(tier, { provider, now, ...(roomOf ? { roomOf } : {}) });
       if (id) return { accountId: id, provider };
     }
   }

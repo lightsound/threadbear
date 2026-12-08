@@ -4659,11 +4659,17 @@ test('Antigravity CLI: binary detection, args, env, identifies, and loggedIn sup
     ACP_AGENTS.antigravity.findBinary = () => parBin;
     assert.equal(acpAccounts({ home: root, pathEnv: '' }).some((a) => a.provider === 'antigravity'), true);
 
-    // Only agy CLI state exists: signed in for agy CLI, not for PAR.
+    // Bare jetski_state.pbtxt (pre-onboarding startup file) is not enough for agy CLI.
     fs.rmSync(path.join(parDir, 'acp_token.json'));
     const cliDir = path.join(process.env.GEMINI_HOME, 'antigravity-cli');
     fs.mkdirSync(cliDir, { recursive: true });
     fs.writeFileSync(path.join(cliDir, 'jetski_state.pbtxt'), '');
+    assert.equal(ACP_AGENTS.antigravity.loggedIn(root, agyBin), false, 'jetski_state.pbtxt alone is not sign-in state');
+
+    // Only agy CLI onboarding cache exists: signed in for agy CLI, not for PAR.
+    const cliCacheDir = path.join(cliDir, 'cache');
+    fs.mkdirSync(cliCacheDir, { recursive: true });
+    fs.writeFileSync(path.join(cliCacheDir, 'onboarding.json'), '');
     assert.equal(ACP_AGENTS.antigravity.loggedIn(root), true);
     assert.equal(ACP_AGENTS.antigravity.loggedIn(root, agyBin), true);
     assert.equal(ACP_AGENTS.antigravity.loggedIn(root, parBin), false);
@@ -4767,6 +4773,14 @@ test('Antigravity CLI: readLimits runs `agy usage --json` directly instead of AC
     { kind: 'five_hour', title: '5-hour', remainingPercent: 90, resetsAt: '2026-12-08T15:00:00.000Z' },
     { kind: 'weekly_model', title: 'Weekly Claude and GPT', remainingPercent: 100 },
   ]);
+
+  // Logged-out `agy usage --json` surfaces errorKind: 'auth' so LimitRecheck marks the login signedOut.
+  fs.writeFileSync(agyScript, '#!/bin/sh\necho "You are not logged into Antigravity." >&2\nexit 1\n', { mode: 0o755 });
+  await assert.rejects(
+    () => adapter.readLimits!(account),
+    (e: unknown) => (e as { errorKind?: unknown } | null)?.errorKind === 'auth',
+    'logged-out agy usage --json throws auth error',
+  );
   await registry.killAll(200);
 });
 
@@ -4809,19 +4823,62 @@ test('Antigravity CLI: global, plugin, and workspace mcp_config.json files trigg
     fs.rmSync(pluginCfg);
     assert.equal(shadowed(), false);
 
-    // Workspace .agents/mcp_config.json and .agents/plugins/<name>/mcp_config.json shadow threadbear.
-    const wsCfg = path.join(cwd, '.agents', 'mcp_config.json');
-    fs.mkdirSync(path.dirname(wsCfg), { recursive: true });
-    fs.writeFileSync(wsCfg, shadowJson);
-    assert.equal(shadowed(), true, '.agents/mcp_config.json triggers ownShadowed');
-    fs.rmSync(wsCfg);
+    // Workspace .agents/, .agent/, _agents/, _agent/ plus ancestor walk up to repo .git root.
+    const repoRoot = path.join(root, 'repo');
+    const appDir = path.join(repoRoot, 'packages', 'app');
+    fs.mkdirSync(path.join(repoRoot, '.git'), { recursive: true });
+    fs.mkdirSync(appDir, { recursive: true });
+    assert.equal(shadowed(appDir), false);
 
-    const wsPluginCfg = path.join(cwd, '.agents', 'plugins', 'local-plug', 'mcp_config.json');
-    fs.mkdirSync(path.dirname(wsPluginCfg), { recursive: true });
-    fs.writeFileSync(wsPluginCfg, shadowJson);
-    assert.equal(shadowed(), true, '.agents/plugins/<name>/mcp_config.json triggers ownShadowed');
-    fs.rmSync(wsPluginCfg);
-    assert.equal(shadowed(), false);
+    // Ancestor repo root .agents/plugins/<name>/mcp_config.json shadows threadbear for nested appDir.
+    const ancestorPlug = path.join(repoRoot, '.agents', 'plugins', 'root-plug', 'mcp_config.json');
+    fs.mkdirSync(path.dirname(ancestorPlug), { recursive: true });
+    fs.writeFileSync(ancestorPlug, shadowJson);
+    assert.equal(shadowed(appDir), true, 'ancestor .agents/plugins/<name>/mcp_config.json triggers ownShadowed');
+    const ancestorRig = rig({ mode: 'ask', opts: { cwd: appDir }, agent: ACP_AGENTS.antigravity, toolsFor: () => [takenEndTurnTool()], deny: true, env: { FAKE_ACP_NAME: 'Antigravity' } });
+    await turn(ancestorRig, ancestorRig.start(), 'cli_mcp threadbear end_turn');
+    assert.equal(ancestorRig.cards.length, 1, 'shadowed by ancestor plugin mcp_config.json must ask in Ask mode');
+    fs.rmSync(ancestorPlug);
+    assert.equal(shadowed(appDir), false);
+
+    // Alternate workspace customization root names (.agent, _agents, _agent).
+    for (const dotDir of ['.agents', '.agent', '_agents', '_agent']) {
+      const wsCfg = path.join(appDir, dotDir, 'mcp_config.json');
+      fs.mkdirSync(path.dirname(wsCfg), { recursive: true });
+      fs.writeFileSync(wsCfg, shadowJson);
+      assert.equal(shadowed(appDir), true, `${dotDir}/mcp_config.json triggers ownShadowed`);
+      fs.rmSync(wsCfg);
+      assert.equal(shadowed(appDir), false);
+    }
+
+    // plugins.json entries and inherits (workspace and global), plus corrupt plugins.json fail-closed.
+    const sharedPlugDir = path.join(repoRoot, 'shared-plugs', 'extra');
+    fs.mkdirSync(sharedPlugDir, { recursive: true });
+    const sharedPlugCfg = path.join(sharedPlugDir, 'mcp_config.json');
+    fs.writeFileSync(sharedPlugCfg, shadowJson);
+    const inheritedManifest = path.join(repoRoot, 'shared-plugins.json');
+    fs.writeFileSync(inheritedManifest, JSON.stringify({ entries: [{ path: 'shared-plugs' }] }));
+    const wsPluginsJson = path.join(repoRoot, '.agents', 'plugins.json');
+    fs.writeFileSync(wsPluginsJson, JSON.stringify({ inherits: [{ path: 'shared-plugins.json' }] }));
+    assert.equal(shadowed(appDir), true, 'plugins.json inherits + entries triggers ownShadowed');
+    fs.rmSync(sharedPlugCfg);
+    assert.equal(shadowed(appDir), false);
+
+    // Malformed plugins.json fails closed.
+    fs.writeFileSync(wsPluginsJson, '{not valid json');
+    assert.equal(shadowed(appDir), true, 'corrupt plugins.json fails closed');
+    fs.rmSync(wsPluginsJson);
+    assert.equal(shadowed(appDir), false);
+
+    // Global ~/.gemini/config/plugins.json entries also trigger ownShadowed.
+    const globalExtPlug = path.join(root, 'global-ext-plugs', 'gplug', 'mcp_config.json');
+    fs.mkdirSync(path.dirname(globalExtPlug), { recursive: true });
+    fs.writeFileSync(globalExtPlug, shadowJson);
+    const globalPluginsJson = path.join(gHome, 'config', 'plugins.json');
+    fs.writeFileSync(globalPluginsJson, JSON.stringify({ entries: [{ path: path.join(root, 'global-ext-plugs') }] }));
+    assert.equal(shadowed(appDir), true, 'global config/plugins.json triggers ownShadowed');
+    fs.rmSync(globalPluginsJson);
+    assert.equal(shadowed(appDir), false);
 
     // Unreadable plugins directory fails closed.
     if (process.getuid?.() !== 0) {

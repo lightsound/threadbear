@@ -149,17 +149,25 @@ test('agy usage --json maps groups and buckets to windows and omits epoch-0 rese
   });
 });
 
-test('agyCliLimits attaches plan and mirrors blocked semantics for Gemini vs Claude/GPT groups', () => {
+test('agyCliLimits blocks the whole login only when both Gemini and Claude/GPT groups are exhausted', () => {
   const withPlan = agyCliLimits(CLI_SAMPLE, 'Google AI Ultra');
   assert.equal(withPlan?.kind, 'limits');
   assert.equal(withPlan?.plan, 'Google AI Ultra');
   assert.equal(withPlan?.blocked, false);
 
+  // Gemini exhausted while Claude and GPT still has room: login is NOT blocked as a whole.
   const geminiDry = CLI_SAMPLE.replace('"remaining_fraction":0.91', '"remaining_fraction":0');
-  assert.equal(agyCliLimits(geminiDry)?.blocked, true);
+  assert.equal(agyCliLimits(geminiDry)?.blocked, false);
 
+  // Claude and GPT exhausted while Gemini still has room: login is NOT blocked as a whole.
   const claudeDry = CLI_SAMPLE.replace('"remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"', '"remaining_fraction":0,"reset_time":"2026-12-14T08:00:00Z"');
   assert.equal(agyCliLimits(claudeDry)?.blocked, false);
+
+  // Both groups exhausted: login IS blocked until the earlier group's reset (Gemini 5h at 15:00Z vs Claude weekly at Dec 14).
+  const bothDry = geminiDry.replace('"remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"', '"remaining_fraction":0,"reset_time":"2026-12-14T08:00:00Z"');
+  const both = agyCliLimits(bothDry);
+  assert.equal(both?.blocked, true);
+  assert.equal(both?.blockedUntil, Date.parse('2026-12-08T15:00:00.000Z'));
 });
 
 test('parseAgyCliUsage rejects malformed, empty, or ambiguous JSON cleanly', () => {
@@ -168,9 +176,12 @@ test('parseAgyCliUsage rejects malformed, empty, or ambiguous JSON cleanly', () 
   assert.equal(parseAgyCliUsage('{}'), undefined);
   assert.equal(parseAgyCliUsage(JSON.stringify({ command: { data: { groups: [] } } })), undefined);
   assert.equal(agyCliLimits('not json', 'Google AI Ultra'), undefined);
-  // Out-of-range remaining_fraction is dropped.
+  // Out-of-range remaining_fraction is dropped; with Claude and GPT still open (both windows >= 1), login stays unblocked.
   const badFrac = CLI_SAMPLE.replace('"remaining_fraction":0.725', '"remaining_fraction":1.5');
   assert.deepEqual(parseAgyCliUsage(badFrac)?.windows.map((w) => w.kind), ['five_hour', 'weekly_model', 'other']);
-  assert.equal(parseAgyCliUsage(badFrac)?.blocked, undefined);
+  assert.equal(parseAgyCliUsage(badFrac)?.blocked, false);
+  // When no group has both windows open and one group is incomplete, blocked is left undefined.
+  const bothIncomplete = badFrac.replace('"remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"', '"remaining_fraction":1.5,"reset_time":"1970-01-01T00:00:00Z"');
+  assert.equal(parseAgyCliUsage(bothIncomplete)?.blocked, undefined);
 });
 

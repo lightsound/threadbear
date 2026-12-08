@@ -472,14 +472,26 @@ export class AcpAdapter implements AgentAdapter {
     const rawEnv = this.env(account, binary);
     const env: NodeJS.ProcessEnv = {};
     for (const [k, v] of Object.entries(rawEnv)) if (v !== undefined) env[k] = v;
-    const stdout = await new Promise<string>((resolve, reject) => {
-      execFile(binary, cli.args, { env, timeout: LIMITS_DEADLINE_MS, maxBuffer: 1024 * 1024, encoding: 'utf8' }, (err, out) => {
-        if (err) reject(err);
-        else resolve(out);
+    const { stdout, stderr, err } = await new Promise<{ stdout: string; stderr: string; err: Error | null }>((resolve) => {
+      execFile(binary, cli.args, { env, timeout: LIMITS_DEADLINE_MS, maxBuffer: 1024 * 1024, encoding: 'utf8' }, (e, out, errOut) => {
+        resolve({ stdout: out ?? '', stderr: errOut ?? '', err: e });
       });
     });
+    const authText = /\b(?:not logged in(?:to)?|sign in required|unauthenticated|authentication required|auth(?:entication)? failed)\b/i;
+    if (err) {
+      const detail = `${stderr}\n${stdout}\n${err.message}`;
+      if (authText.test(detail)) {
+        throw Object.assign(new Error(stderr.trim() || err.message), { errorKind: 'auth' });
+      }
+      throw err;
+    }
     const read = cli.read(stdout, this.lastPlan);
-    if (!read && stdout.trim()) this.deps.log.info("the agent's CLI usage answer didn't read", { provider: this.provider, chars: stdout.length });
+    if (!read && stdout.trim()) {
+      if (authText.test(stdout)) {
+        throw Object.assign(new Error(stdout.trim()), { errorKind: 'auth' });
+      }
+      this.deps.log.info("the agent's CLI usage answer didn't read", { provider: this.provider, chars: stdout.length });
+    }
     return read ?? null;
   }
 

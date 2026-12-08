@@ -2382,3 +2382,62 @@ test('discoverAccounts flags non-ENOENT I/O errors on individual logins, Codex c
   assert.equal(runWithFault(codexToml, 'read'), true, 'EIO on Keychain Codex config.toml flags incomplete');
   assert.equal(runWithFault(extraDir, 'stat', [{ id: 'custom', dir: extraDir }]), true, 'EIO on runner.json claudeLogins stat flags incomplete');
 });
+
+test('Antigravity CLI per-group quotas: Gemini dry still runs Claude Sonnet, and Claude 5h dry moves Claude Sonnet off antigravity without blocking Gemini', async () => {
+  const agyModels = [modelChoice('gemini-4-neon', 'gemini-4-neon'), modelChoice('claude-sonnet-5-5', 'claude-sonnet-5-5')];
+  const claudeModels = [modelChoice('claude-sonnet-5-5', 'claude-sonnet-5-5')];
+  const agyUsage = (o: { gemW: number; gem5: number; claudeW: number; claude5: number; blocked?: boolean }): NonNullable<Account['usage']> => ({
+    readAt: new Date(START).toISOString(),
+    source: 'live',
+    ...(o.blocked ? { blocked: true } : {}),
+    windows: [
+      { kind: 'weekly', title: 'Weekly', remainingPercent: o.gemW, resetsAt: new Date(START + 24 * 60 * MIN).toISOString() },
+      { kind: 'five_hour', title: '5-hour', remainingPercent: o.gem5, resetsAt: new Date(START + 60 * MIN).toISOString() },
+      { kind: 'weekly_model', title: 'Weekly Claude and GPT', remainingPercent: o.claudeW, resetsAt: new Date(START + 48 * 60 * MIN).toISOString() },
+      { kind: 'other', title: '5-hour Claude and GPT', remainingPercent: o.claude5, resetsAt: new Date(START + 90 * MIN).toISOString() },
+    ],
+  });
+
+  // Case 1: Gemini weekly is 0%, Claude and GPT is 100% -> Claude Sonnet still runs on antigravity-main!
+  const agyGeminiDry: Account = { ...listedLogin('antigravity-main', 'antigravity', agyModels), usage: agyUsage({ gemW: 0, gem5: 80, claudeW: 100, claude5: 100 }) };
+  const agyAdapter1 = new FakeAdapter('antigravity');
+  const h1 = poolHarness({ accounts: [agyGeminiDry], pools: [{ id: 'main', title: 'Main', accountIds: ['antigravity-main'] }], adapters: { antigravity: agyAdapter1 } });
+  const { thread: tClaude } = h1.runner.create({ text: 'Run Sonnet', origin: 'schedule', poolId: 'main', model: 'claude-sonnet-5-5', modelFallback: true });
+  assert.equal(tClaude.accountId, 'antigravity-main');
+  assert.equal(agyAdapter1.sessions.length, 1, 'Claude Sonnet starts even when Gemini weekly is 0%');
+  assert.equal(agyAdapter1.last.opts.model, 'claude-sonnet-5-5');
+
+  // Case 2: Claude 5h is 0%, Gemini is 84% -> scheduled Claude Sonnet skips dry antigravity and runs on claude-main,
+  // while on an antigravity-only pool it waits for Claude 5h's reset instead of sending while dry, and Gemini still runs!
+  const agyClaudeDry: Account = { ...listedLogin('antigravity-main', 'antigravity', agyModels), usage: agyUsage({ gemW: 84, gem5: 84, claudeW: 100, claude5: 0 }) };
+  const claudeMain: Account = { ...listedLogin('claude-main', 'claude', claudeModels), usage: room(90) };
+  const agyAdapter2 = new FakeAdapter('antigravity');
+  const claudeAdapter2 = new FakeAdapter('claude');
+  const h2 = poolHarness({
+    accounts: [agyClaudeDry, claudeMain],
+    pools: [{ id: 'main', title: 'Main', accountIds: ['antigravity-main', 'claude-main'] }],
+    adapters: { antigravity: agyAdapter2, claude: claudeAdapter2 },
+  });
+  const { thread: tClaudeDry } = h2.runner.create({ text: 'Run Sonnet', origin: 'schedule', poolId: 'main', model: 'claude-sonnet-5-5', modelFallback: true });
+  assert.equal(tClaudeDry.accountId, 'claude-main', 'Claude 5h dry on antigravity picks claude-main');
+
+  const agyAdapter3 = new FakeAdapter('antigravity');
+  const h3 = poolHarness({
+    accounts: [agyClaudeDry],
+    pools: [{ id: 'agy', title: 'Gemini', accountIds: ['antigravity-main'] }],
+    adapters: { antigravity: agyAdapter3 },
+  });
+  // When Claude Sonnet hits its 5h limit on antigravity-main while Gemini has 84%,
+  // onUsageLimit waits for Claude 5h's reset (+1m slack) without marking the whole
+  // login blocked, so Gemini threads still run on antigravity-main.
+  const { thread: tWait } = h3.runner.create({ text: 'Run Sonnet', poolId: 'agy', model: 'claude-sonnet-5-5' });
+  agyAdapter3.last.init();
+  limit(agyAdapter3.last);
+  await tick();
+  assert.equal(h3.records.some(([, r]) => r.blocked), false, 'Claude 5h limit does not block the whole antigravity login');
+  assert.equal(h3.runner.get(tWait.id).waitingForRoom?.until, new Date(START + 91 * MIN).toISOString(), 'waits for Claude 5h reset (+1m slack)');
+
+  const { thread: tGem } = h3.runner.create({ text: 'Run Gemini', poolId: 'agy', model: 'gemini-4-neon' });
+  assert.equal(tGem.accountId, 'antigravity-main');
+  assert.equal(agyAdapter3.sessions.length, 2, 'Gemini still runs on antigravity-main when only Claude 5h is 0%');
+});

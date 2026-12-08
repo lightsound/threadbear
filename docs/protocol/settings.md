@@ -14,8 +14,10 @@ where it installs (Antigravity: `~/.local/bin/agy`, `agy` on the PATH, or an `ag
 - **One login each**, per machine, ids `opencode-main`, `cursor-main`,
   `grok-main` (signed in: `~/.grok/auth.json` exists, never opened) and
   `antigravity-main` (signed in: `$GEMINI_HOME/antigravity-acp/acp_token.json`
-  or `$GEMINI_HOME/antigravity-cli/jetski_state.pbtxt`, `~/.gemini` by default,
-  exists, never opened). No
+  for the PAR server, or `$GEMINI_HOME/antigravity-cli/cache/onboarding.json`
+  for `agy`, `~/.gemini` by default, exists, never opened; live sign-outs on
+  `agy` are caught via `SignInState` when a turn or `agy usage --json` is
+  refused). No
   usage readings, so a pool can't move a thread by room.
 - **Which program.** The process must say it's that agent in `initialize`, or
   the thread doesn't start. `agent` is a generic name: a file only counts as

@@ -212,6 +212,9 @@ export class SignInState {
       if (this.codexAuthUpdated(account, refusal)) return {};
       return { signedOut: true };
     }
+    if (account.provider === 'antigravity') {
+      return refusal && holding(refusal, now) ? { signedOut: true } : {};
+    }
     if (account.provider !== 'claude') return {};
     return viewOf(this.reading(account), !!refusal && holding(refusal, now) && (!account.yearToken || refusal.endsAt === this.reading(account)?.endsAt), now);
   }
@@ -296,8 +299,16 @@ export class SignInState {
   // run Terminal on a login's sign-in (accounts.recheck), and the setup
   // card spins until the runner sees it. One login, or every Claude/Codex one.
   async checkNow(accountId?: string): Promise<void> {
-    const pruned = this.pruneCodexRefusals(accountId);
-    if (pruned) this.changed();
+    let pruned = this.pruneCodexRefusals(accountId);
+    for (const a of this.o.accounts()) {
+      if (a.provider === 'antigravity' && (accountId === undefined || a.id === accountId) && this.refused.delete(a.id)) {
+        pruned = true;
+      }
+    }
+    if (pruned) {
+      this.save();
+      this.changed();
+    }
     const list = this.o.accounts().filter((a) => a.provider === 'claude' && (accountId === undefined || a.id === accountId));
     await this.queue(async () => {
       for (const a of list) {
