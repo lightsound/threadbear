@@ -36,7 +36,9 @@ export type AcpAgent = {
   // Where the agent keeps its login and settings. Never opened by Threadbear.
   configDir(home: string): string;
   // Whether it looks signed in, without reading what the login holds.
-  loggedIn(home: string): boolean;
+  // binary: the program that would run, when different installs keep separate
+  // sign-in state (Antigravity CLI vs PAR server).
+  loggedIn(home: string, binary?: string): boolean;
   // explicit: runner.json's path for it. Undefined when not installed.
   findBinary(o: { explicit?: string; home: string; pathEnv: string }): string | undefined;
   // Read for every process it starts.
@@ -445,6 +447,27 @@ export function antigravityInput(raw: Record<string, unknown>, call: Record<stri
 // What its view_file / read_file and list_dir send, and each one's type.
 const ANTIGRAVITY_READ_KEYS: ReadonlyMap<string, 'string' | 'number'> = new Map([['AbsolutePath', 'string'], ['DirectoryPath', 'string'], ['Path', 'string'], ['StartLine', 'number'], ['EndLine', 'number']]);
 
+// Each plugin's mcp_config.json under a `plugins/` root. Fails closed (returns
+// the directory itself so configShadowsServer treats an unreadable dir as
+// shadowed) if the directory exists but cannot be listed.
+function pluginMcpConfigs(pluginsDir: string): string[] {
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(pluginsDir, { withFileTypes: true });
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException | undefined)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return [];
+    return [pluginsDir];
+  }
+  const out: string[] = [];
+  for (const entry of entries) {
+    if (entry.isDirectory() || entry.isSymbolicLink()) {
+      out.push(path.join(pluginsDir, entry.name, 'mcp_config.json'));
+    }
+  }
+  return out;
+}
+
 const ANTIGRAVITY: AcpAgent = {
   provider: 'antigravity',
   movesAskedCalls: true,
@@ -452,11 +475,15 @@ const ANTIGRAVITY: AcpAgent = {
   accountId: 'antigravity-main',
   title: 'Gemini',
   configDir: (home) => path.join(geminiHome(home), 'antigravity-acp'),
-  // Its sign-in, kept as a file (AGY_ACP_FORCE_FILE_STORAGE) or in
-  // antigravity-cli's state; only whether it exists is read.
-  loggedIn: (home) =>
-    fs.existsSync(path.join(geminiHome(home), 'antigravity-acp', 'acp_token.json')) ||
-    fs.existsSync(path.join(geminiHome(home), 'antigravity-cli', 'jetski_state.pbtxt')),
+  // Its sign-in, kept as a file (AGY_ACP_FORCE_FILE_STORAGE) for the PAR
+  // server or in antigravity-cli's state for `agy`; only whether it exists is
+  // read. When the binary is known, check the state that binary uses.
+  loggedIn: (home, binary) => {
+    const cli = path.join(geminiHome(home), 'antigravity-cli', 'jetski_state.pbtxt');
+    const par = path.join(geminiHome(home), 'antigravity-acp', 'acp_token.json');
+    if (binary) return fs.existsSync(isAntigravityCli(binary) ? cli : par);
+    return fs.existsSync(par) || fs.existsSync(cli);
+  },
   findBinary({ explicit, home, pathEnv }) {
     if (explicit) return path.isAbsolute(explicit) && isAntigravityBinary(explicit) ? explicit : undefined;
     for (const candidate of [path.join(home, '.local', 'bin', 'agy'), onPath('agy', pathEnv)]) {
@@ -491,14 +518,19 @@ const ANTIGRAVITY: AcpAgent = {
   readsInFolderGoAhead: ANTIGRAVITY_READ_KEYS,
   takesMcpServers: true,
   trustsRunnerMcp: true,
-  mcpConfigFiles: (home, cwd) => [
-    path.join(geminiHome(home), 'antigravity', 'mcp_config.json'),
-    path.join(geminiHome(home), 'antigravity-acp', 'settings.json'),
-    path.join(geminiHome(home), 'antigravity-cli', 'settings.json'),
-    path.join(geminiHome(home), 'antigravity-cli', 'mcp_config.json'),
-    path.join(geminiHome(home), 'settings.json'),
-    path.join(cwd, '.gemini', 'settings.json'),
-  ],
+  mcpConfigFiles: (home, cwd) => {
+    const gHome = geminiHome(home);
+    return [
+      path.join(gHome, 'config', 'mcp_config.json'),
+      ...pluginMcpConfigs(path.join(gHome, 'config', 'plugins')),
+      path.join(gHome, 'antigravity', 'mcp_config.json'),
+      path.join(gHome, 'antigravity-acp', 'settings.json'),
+      path.join(gHome, 'settings.json'),
+      path.join(cwd, '.gemini', 'settings.json'),
+      path.join(cwd, '.agents', 'mcp_config.json'),
+      ...pluginMcpConfigs(path.join(cwd, '.agents', 'plugins')),
+    ];
+  },
   limits: {
     command: 'usage',
     read: agyLimits,
@@ -689,7 +721,8 @@ export function acpAccounts(o: { paths?: Partial<Record<AcpProvider, string>>; h
   const out: Account[] = [];
   for (const p of ACP_PROVIDERS) {
     const agent = ACP_AGENTS[p];
-    if (!agent.findBinary({ explicit: o.paths?.[p], home, pathEnv }) || !agent.loggedIn(home)) continue;
+    const binary = agent.findBinary({ explicit: o.paths?.[p], home, pathEnv });
+    if (!binary || !agent.loggedIn(home, binary)) continue;
     out.push({ id: agent.accountId, provider: p, title: agent.title, configDir: agent.configDir(home) });
   }
   return out;

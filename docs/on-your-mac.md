@@ -1133,9 +1133,11 @@ output cannot renew image work. Rejected oversized output imports no images.
   server with the same name as one of Threadbear's, so a look-alike server
   still asks before running: `~/.cursor/mcp.json`,
   `~/.config/opencode/opencode.json` (or `.jsonc`), `~/.grok/config.toml`,
-  and `$GEMINI_HOME`'s `settings.json`, `antigravity/mcp_config.json`,
-  `antigravity-acp/settings.json`, `antigravity-cli/settings.json` and
-  `antigravity-cli/mcp_config.json`, plus each one's copy in the folder. OpenCode itself reads
+  and `$GEMINI_HOME`'s `settings.json`, `config/mcp_config.json`,
+  `config/plugins/*/mcp_config.json`, `antigravity/mcp_config.json` and
+  `antigravity-acp/settings.json`, plus `.gemini/settings.json`,
+  `.agents/mcp_config.json` and `.agents/plugins/*/mcp_config.json` in the
+  thread's folder (and each other tool's copy in the folder). OpenCode itself reads
   `~/.config/opencode` and, as it does anywhere, your `~/.claude/skills`; a
   folder's own OpenCode config and plugins are turned off. To show OpenCode's
   tokens and estimated API spend in Usage, `runner/src/token-tally.ts` also

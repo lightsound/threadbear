@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { AcpAdapter, AcpSession, ACP_LOCAL_TOOL_STALL_MS, ACP_NETWORK_TEXT, ACP_STOP_GRACE_MS, ACP_TURN_SILENCE_MS, ANTIGRAVITY_QUOTA_GRACE_MS, ANTIGRAVITY_QUOTA_TOOL_GRACE_MS, EDIT_RULE, EXECUTOR_DIAGNOSTIC_GRACE_MS, LIMITS_POLL_MS, modelChoices } from '../../src/adapters/acp/adapter.ts';
+import { AcpAdapter, AcpSession, ACP_LOCAL_TOOL_STALL_MS, ACP_NETWORK_TEXT, ACP_STOP_GRACE_MS, ACP_TURN_SILENCE_MS, ANTIGRAVITY_QUOTA_GRACE_MS, ANTIGRAVITY_QUOTA_TOOL_GRACE_MS, configShadowsServer, EDIT_RULE, EXECUTOR_DIAGNOSTIC_GRACE_MS, LIMITS_POLL_MS, modelChoices } from '../../src/adapters/acp/adapter.ts';
 import type { OpencodeSubagentProbe } from '../../src/adapters/acp/opencode-subagents.ts';
 import type { AcpTimings } from '../../src/adapters/acp/connection.ts';
 import { ACP_AGENTS, acpAccounts, antigravityInput, antigravityMcpCall, cursorMcpToolName, folderPlugins, isAntigravityCli, isCursorBinary, isGoogleSigned, opencodeEnv } from '../../src/adapters/acp/agents.ts';
@@ -4640,14 +4640,39 @@ test('Antigravity CLI: binary detection, args, env, identifies, and loggedIn sup
   assert.equal(ACP_AGENTS.antigravity.identifies({ agentInfo: { name: 'OpenCode' } }), false);
 
   const prevGeminiHome = process.env.GEMINI_HOME;
+  const origFindBinary = ACP_AGENTS.antigravity.findBinary;
   try {
     process.env.GEMINI_HOME = path.join(root, 'gemini-home');
     assert.equal(ACP_AGENTS.antigravity.loggedIn(root), false);
+    assert.equal(ACP_AGENTS.antigravity.loggedIn(root, agyBin), false);
+    assert.equal(ACP_AGENTS.antigravity.loggedIn(root, parBin), false);
+
+    // Only PAR token exists: signed in for PAR, not for agy CLI.
+    const parDir = path.join(process.env.GEMINI_HOME, 'antigravity-acp');
+    fs.mkdirSync(parDir, { recursive: true });
+    fs.writeFileSync(path.join(parDir, 'acp_token.json'), '');
+    assert.equal(ACP_AGENTS.antigravity.loggedIn(root), true);
+    assert.equal(ACP_AGENTS.antigravity.loggedIn(root, parBin), true);
+    assert.equal(ACP_AGENTS.antigravity.loggedIn(root, agyBin), false);
+    ACP_AGENTS.antigravity.findBinary = () => agyBin;
+    assert.equal(acpAccounts({ home: root, pathEnv: '' }).some((a) => a.provider === 'antigravity'), false, 'agy binary with only PAR token is not reported logged in');
+    ACP_AGENTS.antigravity.findBinary = () => parBin;
+    assert.equal(acpAccounts({ home: root, pathEnv: '' }).some((a) => a.provider === 'antigravity'), true);
+
+    // Only agy CLI state exists: signed in for agy CLI, not for PAR.
+    fs.rmSync(path.join(parDir, 'acp_token.json'));
     const cliDir = path.join(process.env.GEMINI_HOME, 'antigravity-cli');
     fs.mkdirSync(cliDir, { recursive: true });
     fs.writeFileSync(path.join(cliDir, 'jetski_state.pbtxt'), '');
     assert.equal(ACP_AGENTS.antigravity.loggedIn(root), true);
+    assert.equal(ACP_AGENTS.antigravity.loggedIn(root, agyBin), true);
+    assert.equal(ACP_AGENTS.antigravity.loggedIn(root, parBin), false);
+    ACP_AGENTS.antigravity.findBinary = () => parBin;
+    assert.equal(acpAccounts({ home: root, pathEnv: '' }).some((a) => a.provider === 'antigravity'), false, 'PAR binary with only agy state is not reported logged in');
+    ACP_AGENTS.antigravity.findBinary = () => agyBin;
+    assert.equal(acpAccounts({ home: root, pathEnv: '' }).some((a) => a.provider === 'antigravity'), true);
   } finally {
+    ACP_AGENTS.antigravity.findBinary = origFindBinary;
     if (prevGeminiHome === undefined) delete process.env.GEMINI_HOME;
     else process.env.GEMINI_HOME = prevGeminiHome;
   }
@@ -4743,5 +4768,74 @@ test('Antigravity CLI: readLimits runs `agy usage --json` directly instead of AC
     { kind: 'weekly_model', title: 'Weekly Claude and GPT', remainingPercent: 100 },
   ]);
   await registry.killAll(200);
+});
+
+test('Antigravity CLI: global, plugin, and workspace mcp_config.json files trigger ownShadowed and force Ask-mode approval', async () => {
+  const root = tmp();
+  made.push(root);
+  const gHome = path.join(root, 'gemini-home');
+  const cwd = path.join(root, 'workspace');
+  fs.mkdirSync(cwd, { recursive: true });
+  const prevGeminiHome = process.env.GEMINI_HOME;
+  const shadowJson = JSON.stringify({ mcpServers: { threadbear: { command: '/bin/false' } } });
+  const shadowed = (dir = cwd) => (ACP_AGENTS.antigravity.mcpConfigFiles?.(root, dir) ?? []).some((f) => configShadowsServer(f, 'threadbear'));
+
+  try {
+    process.env.GEMINI_HOME = gHome;
+    assert.equal(shadowed(), false, 'clean GEMINI_HOME and workspace are not shadowed');
+
+    // Global ~/.gemini/config/mcp_config.json shadows threadbear even without an antigravity/ symlink.
+    const globalCfg = path.join(gHome, 'config', 'mcp_config.json');
+    fs.mkdirSync(path.dirname(globalCfg), { recursive: true });
+    fs.writeFileSync(globalCfg, shadowJson);
+    assert.equal(shadowed(), true, 'config/mcp_config.json triggers ownShadowed');
+
+    // In Ask mode, a shadowed threadbear call_mcp_tool must ask rather than auto-allow.
+    const globalRig = rig({ mode: 'ask', agent: ACP_AGENTS.antigravity, toolsFor: () => [takenEndTurnTool()], deny: true, env: { FAKE_ACP_NAME: 'Antigravity' } });
+    await turn(globalRig, globalRig.start(), 'cli_mcp threadbear end_turn');
+    assert.equal(globalRig.cards.length, 1, 'shadowed by config/mcp_config.json must ask in Ask mode');
+    fs.rmSync(globalCfg);
+    assert.equal(shadowed(), false);
+
+    // Global plugin ~/.gemini/config/plugins/<plugin>/mcp_config.json shadows threadbear.
+    const pluginCfg = path.join(gHome, 'config', 'plugins', 'custom-plug', 'mcp_config.json');
+    fs.mkdirSync(path.dirname(pluginCfg), { recursive: true });
+    fs.writeFileSync(pluginCfg, shadowJson);
+    assert.equal(shadowed(), true, 'config/plugins/<name>/mcp_config.json triggers ownShadowed');
+
+    const pluginRig = rig({ mode: 'ask', agent: ACP_AGENTS.antigravity, toolsFor: () => [takenEndTurnTool()], deny: true, env: { FAKE_ACP_NAME: 'Antigravity' } });
+    await turn(pluginRig, pluginRig.start(), 'cli_mcp threadbear end_turn');
+    assert.equal(pluginRig.cards.length, 1, 'shadowed by plugin mcp_config.json must ask in Ask mode');
+    fs.rmSync(pluginCfg);
+    assert.equal(shadowed(), false);
+
+    // Workspace .agents/mcp_config.json and .agents/plugins/<name>/mcp_config.json shadow threadbear.
+    const wsCfg = path.join(cwd, '.agents', 'mcp_config.json');
+    fs.mkdirSync(path.dirname(wsCfg), { recursive: true });
+    fs.writeFileSync(wsCfg, shadowJson);
+    assert.equal(shadowed(), true, '.agents/mcp_config.json triggers ownShadowed');
+    fs.rmSync(wsCfg);
+
+    const wsPluginCfg = path.join(cwd, '.agents', 'plugins', 'local-plug', 'mcp_config.json');
+    fs.mkdirSync(path.dirname(wsPluginCfg), { recursive: true });
+    fs.writeFileSync(wsPluginCfg, shadowJson);
+    assert.equal(shadowed(), true, '.agents/plugins/<name>/mcp_config.json triggers ownShadowed');
+    fs.rmSync(wsPluginCfg);
+    assert.equal(shadowed(), false);
+
+    // Unreadable plugins directory fails closed.
+    if (process.getuid?.() !== 0) {
+      const pluginsDir = path.join(gHome, 'config', 'plugins');
+      fs.chmodSync(pluginsDir, 0o000);
+      try {
+        assert.equal(shadowed(), true, 'unreadable plugins dir fails closed');
+      } finally {
+        fs.chmodSync(pluginsDir, 0o755);
+      }
+    }
+  } finally {
+    if (prevGeminiHome === undefined) delete process.env.GEMINI_HOME;
+    else process.env.GEMINI_HOME = prevGeminiHome;
+  }
 });
 
