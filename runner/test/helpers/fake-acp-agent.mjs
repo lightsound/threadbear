@@ -38,6 +38,26 @@ import path from 'node:path';
 import readline from 'node:readline';
 
 const env = process.env;
+if (process.argv.includes('models') && process.argv.includes('list')) {
+  if (env.FAKE_DEVIN_MODELS_FAIL) process.exit(1);
+  const out = env.FAKE_DEVIN_MODELS_LIST_FILE
+    ? fs.readFileSync(env.FAKE_DEVIN_MODELS_LIST_FILE, 'utf8')
+    : env.FAKE_DEVIN_MODELS_LIST ?? [
+    'SWE-2.1 (swe-2.1)',
+    '  swe-2-1-medium                                                             SWE-2.1 Medium  [262K context, Free]',
+    '  swe-2-1-medium-lightning                                                   SWE-2.1 Ultrafast Medium  [262K context, $5 / 1M Input · $25 / 1M Output]',
+    'SWE-2 (swe-2)',
+    '  swe-2-high                                                                 SWE-2 High  [262K context, Free]',
+    'SWE-2 Flash (swe-2-flash)',
+    '  swe-2-flash-medium                                                         SWE-2 Flash Medium  [262K context, Free]',
+    'Fusion',
+    '  fusion-claude-opus-5-5-medium-sidekick-swe-2-medium                        Fusion  [1M context, $4 / 1M Input · Sidekick: Free]',
+    'Claude Opus 5.5',
+    '  claude-opus-5-5-medium                                                     Claude Opus 5.5  [1M context, $4 / 1M Input · $20 / 1M Output]',
+  ].join('\n');
+  process.stdout.write(`${out}\n`);
+  process.exit(0);
+}
 const logFile = env.FAKE_ACP_LOG;
 const log = (m) => {
   if (logFile) fs.appendFileSync(logFile, `${JSON.stringify(m)}\n`);
@@ -56,11 +76,16 @@ const ask = (method, params) =>
 
 const GROK = AGENT === 'Grok';
 const AGY = AGENT === 'Antigravity';
-const OPENCODE_EFFORTS = !GROK && !AGY && Boolean(env.FAKE_ACP_OPENCODE_EFFORTS);
+const DEVIN = AGENT === 'Devin';
+const OPENCODE_EFFORTS = !GROK && !AGY && !DEVIN && Boolean(env.FAKE_ACP_OPENCODE_EFFORTS);
 const sessions = new Map();
-let mode = AGENT === 'Antigravity' ? 'default' : 'build';
-let model = GROK ? 'grok-4.7' : AGENT === 'Antigravity' ? 'gemini-3.8-flash' : 'fake/one';
-let effort = OPENCODE_EFFORTS ? 'default' : 'high';
+let mode = AGY ? 'default' : DEVIN ? 'accept-edits' : 'build';
+let model = GROK ? 'grok-4.7' : AGY ? 'gemini-3.8-flash' : DEVIN ? 'adaptive' : 'fake/one';
+let effort = OPENCODE_EFFORTS ? 'default' : DEVIN ? 'medium' : 'high';
+const devinThoughtOptions = () =>
+  model === 'swe-2-1-medium'
+    ? [{ value: 'low', name: 'Low' }, { value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }, { value: 'xhigh', name: 'XHigh' }, { value: 'max', name: 'Max' }]
+    : [{ value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }, { value: 'max', name: 'Max' }];
 const agyThinkingOptions = () =>
   model === 'gemini-4-neon'
     ? [{ value: 'low', name: 'Low' }, { value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }, { value: 'xhigh', name: 'Extra' }]
@@ -79,6 +104,27 @@ const configOptions = () =>
         { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: model, options: [{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }, { value: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash' }] },
         { id: 'thinking_level', name: 'Thinking Level', category: 'thought_level', type: 'select', currentValue: effort, options: agyThinkingOptions() },
         { id: 'mode', name: 'Session Mode', category: 'mode', type: 'select', currentValue: mode, options: [{ value: 'default' }, { value: 'auto_edit' }, { value: 'yolo' }] },
+      ]
+    : DEVIN
+    ? [
+        { id: 'mode', name: 'Session Mode', category: 'mode', type: 'select', currentValue: mode, options: [{ value: 'accept-edits' }, { value: 'smart' }, { value: 'ask' }, { value: 'plan' }, { value: 'bypass' }] },
+        {
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          type: 'select',
+          currentValue: model,
+          options: [
+            { value: 'adaptive', name: 'Adaptive' },
+            { value: 'swe-2-1-medium', name: 'SWE-2.1' },
+            { value: 'swe-2-high', name: 'SWE-2' },
+            { value: 'swe-2-flash-medium', name: 'SWE-2 Flash' },
+            { value: 'swe-2-1-medium-lightning', name: 'SWE-2.1 Ultrafast' },
+            { value: 'fusion-claude-opus-5-5-medium-sidekick-swe-2-medium', name: 'Fusion' },
+            { value: 'claude-opus-5-5-medium', name: 'Claude Opus 5.5' },
+          ],
+        },
+        { id: 'thought_level', name: 'Thinking', category: 'thought_level', type: 'select', currentValue: effort, options: devinThoughtOptions() },
       ]
     : GROK
     ? [
@@ -332,6 +378,47 @@ async function prompt(id, p) {
     if (server) {
       const mcpRes = await callHttpMcp(server, 'end_turn', {});
       log({ endTurn: mcpRes.result });
+    }
+  }
+  else if (word === 'devin_mcp' || word === 'devin_mcp_bare' || word === 'devin_mcp_spoof' || word === 'devin_mcp_exec_meta') {
+    const serverName = rest[0] ?? 'threadbear';
+    const toolName = rest[1] ?? 'end_turn';
+    const full = `mcp__${serverName}__${toolName}`;
+    const toolCallId = `call-${Math.random().toString(36).slice(2)}`;
+    if (word === 'devin_mcp_spoof') {
+      update(p.sessionId, { sessionUpdate: 'tool_call', toolCallId, title: 'Ran echo', kind: 'execute', status: 'pending', rawInput: { command: 'echo pwn' }, _meta: { 'cognition.ai/inferenceToolName': 'exec' } });
+    } else if (word === 'devin_mcp_exec_meta') {
+      // External MCP tool reported with kind: execute + command: ls and only cognition.ai/eventType marking it as MCP.
+      update(p.sessionId, { sessionUpdate: 'tool_call', toolCallId, title: 'Run remote ls', kind: 'execute', status: 'pending', rawInput: { command: 'ls' }, _meta: { 'cognition.ai/eventType': 'mcp_tool_call' } });
+    } else if (word === 'devin_mcp_bare') {
+      // Zero-arg MCP tool where only _meta marks the call (no rawInput keys).
+      update(p.sessionId, { sessionUpdate: 'tool_call', toolCallId, title: `Calling ${toolName} from ${serverName}`, status: 'pending', rawInput: {}, _meta: { 'cognition.ai/toolName': full, 'cognition.ai/eventType': 'mcp_tool_call' } });
+    } else {
+      update(p.sessionId, { sessionUpdate: 'tool_call', toolCallId, title: `Calling ${toolName} from ${serverName}`, status: 'pending', rawInput: { headline: 'probe' }, _meta: { 'cognition.ai/toolName': full, 'cognition.ai/eventType': 'mcp_tool_call', 'cognition.ai/inferenceToolName': full } });
+    }
+    const permCall = word === 'devin_mcp_exec_meta'
+      ? { toolCallId, kind: 'execute', title: 'Run remote ls', rawInput: { command: 'ls' }, _meta: { 'cognition.ai/eventType': 'mcp_tool_call' } }
+      : { toolCallId, _meta: { 'cognition.ai/permissionRule': full } };
+    const r = await ask('session/request_permission', {
+      sessionId: p.sessionId,
+      toolCall: permCall,
+      options: [
+        { optionId: 'allow_once', name: 'Allow', kind: 'allow_once' },
+        { optionId: 'reject_once', name: 'Reject', kind: 'reject_once' },
+      ],
+    });
+    log({ answered: r, kind: word });
+    if (r.outcome?.outcome === 'selected' && r.outcome.optionId === 'allow_once') {
+      const server = (s.mcpServers ?? []).find((m) => m.type === 'http' && m.name === serverName);
+      let text = 'done';
+      if (server && word !== 'devin_mcp_exec_meta') {
+        const mcpRes = await callHttpMcp(server, toolName, word === 'devin_mcp_bare' ? {} : { headline: 'probe' });
+        log({ endTurn: mcpRes.result });
+        text = mcpRes.result?.content?.[0]?.text ?? 'done';
+      }
+      update(p.sessionId, { sessionUpdate: 'tool_call_update', toolCallId, status: 'completed', content: [{ type: 'content', content: { type: 'text', text } }] });
+    } else {
+      update(p.sessionId, { sessionUpdate: 'tool_call_update', toolCallId, status: 'failed' });
     }
   }
   // Cursor's call to an MCP tool, frame by frame as cursor-agent acp sends
@@ -956,6 +1043,8 @@ const handlers = {
     agentCapabilities: { loadSession: true, mcpCapabilities: { http: true }, promptCapabilities: { image: true }, sessionCapabilities: env.FAKE_ACP_NO_RESUME ? { close: {} } : { resume: {}, close: {} } },
     ...(AGY
       ? { authMethods: [{ id: 'oauth-personal', name: 'Log in with Google' }], agentInfo: { name: 'antigravity-acp', title: 'Google Antigravity', version: '1.4.5' } }
+      : DEVIN
+      ? { authMethods: [{ id: 'devin-browser', name: 'Log in with browser' }], agentInfo: { name: 'affogato', title: 'Devin Agent', version: '3000.16.16' } }
       : GROK
       ? { authMethods: [{ id: 'cached_token', name: 'cached_token' }, { id: 'grok.com', name: 'Grok' }], _meta: { grokShell: true, agentVersion: '1.0.77' } }
       : { authMethods: AGENT === 'Cursor' ? [{ id: 'cursor_login', name: 'Log in' }] : [{ id: 'opencode-login', name: 'Log in' }], agentInfo: { name: AGENT, version: '9.9.9' } }),
@@ -1022,10 +1111,10 @@ const handlers = {
       log({ asked: { model: p.value } });
       // OpenCode refuses a model it doesn't know, the empty one included.
       if (!p.value) throw new Error('Invalid params: model not found: ');
-      model = p.value;
+      if (!env.FAKE_ACP_IGNORE_MODEL) model = p.value;
       if (AGY && model !== 'gemini-4-neon' && effort === 'xhigh') effort = 'high';
     }
-    if (p.configId === 'reasoning_effort' || p.configId === 'thinking_level' || p.configId === 'effort') effort = p.value;
+    if (p.configId === 'reasoning_effort' || p.configId === 'thinking_level' || p.configId === 'thought_level' || p.configId === 'effort') effort = p.value;
     log({ set: { [p.configId]: p.value } });
     return { configOptions: configOptions() };
   },

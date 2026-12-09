@@ -9,7 +9,7 @@ import path from 'node:path';
 import { AcpAdapter, AcpSession, ACP_LOCAL_TOOL_STALL_MS, ACP_NETWORK_TEXT, ACP_STOP_GRACE_MS, ACP_TURN_SILENCE_MS, ANTIGRAVITY_QUOTA_GRACE_MS, ANTIGRAVITY_QUOTA_TOOL_GRACE_MS, configShadowsServer, EDIT_RULE, EXECUTOR_DIAGNOSTIC_GRACE_MS, LIMITS_POLL_MS, modelChoices } from '../../src/adapters/acp/adapter.ts';
 import type { OpencodeSubagentProbe } from '../../src/adapters/acp/opencode-subagents.ts';
 import type { AcpTimings } from '../../src/adapters/acp/connection.ts';
-import { ACP_AGENTS, acpAccounts, antigravityInput, antigravityMcpCall, cursorMcpToolName, devinConfigFile, devinMcpToolName, folderDevinConfig, folderPlugins, isAntigravityCli, isCursorBinary, isDevinBinary, isDevinFreeModel, isGoogleSigned, opencodeEnv } from '../../src/adapters/acp/agents.ts';
+import { ACP_AGENTS, acpAccounts, antigravityInput, antigravityMcpCall, cursorMcpToolName, devinConfigFile, devinMcpToolName, folderDevinConfig, folderPlugins, isAntigravityCli, isCursorBinary, isDevinBinary, isGoogleSigned, opencodeEnv, parseDevinFreeModelIds } from '../../src/adapters/acp/agents.ts';
 import type { AcpAgent } from '../../src/adapters/acp/agents.ts';
 import { AcpMcpServer } from '../../src/adapters/acp/mcp-http.ts';
 import { commandRule } from '../../src/adapters/codex/approvals.ts';
@@ -4896,26 +4896,28 @@ test('Antigravity CLI: global, plugin, and workspace mcp_config.json files trigg
   }
 });
 
-test('Devin filters models to free standard SWE-2 family, isolates config imports, and refuses .devin below Full', () => {
-  assert.equal(isDevinFreeModel('swe-2-1-medium'), true);
-  assert.equal(isDevinFreeModel('swe-2-high'), true);
-  assert.equal(isDevinFreeModel('swe-2-flash-medium'), true);
-  assert.equal(isDevinFreeModel('swe-2-1-medium-lightning'), false);
-  assert.equal(isDevinFreeModel('fusion-claude-opus-5-5-medium-sidekick-swe-2-medium'), false);
-  assert.equal(isDevinFreeModel('swe-1-7-medium'), false);
-  assert.equal(isDevinFreeModel('claude-opus-5-5-medium'), false);
-  assert.equal(isDevinFreeModel('adaptive'), false);
+test('Devin parses live `devin models list` Free tags, isolates config imports, omits hardcoded --model, and refuses .devin below Full', () => {
+  const sample = [
+    'SWE-2.1 (swe-2.1)',
+    '  swe-2-1-medium                                                             SWE-2.1 Medium  [262K context, Free]',
+    '  swe-2-1-medium-lightning                                                   SWE-2.1 Ultrafast Medium  [262K context, $5 / 1M Input · $25 / 1M Output]',
+    '  swe-2-1-medium-lightning                                                   SWE-2.1 Ultrafast Free  [262K context, Free]',
+    'SWE-2 (swe-2)',
+    '  swe-2-high                                                                 SWE-2 High  [262K context, Free]',
+    'SWE-2 Flash (swe-2-flash)',
+    '  swe-2-flash-medium                                                         SWE-2 Flash Medium  [262K context, Free]',
+    'Fusion',
+    '  fusion-claude-opus-5-5-medium-sidekick-swe-2-medium                        Fusion  [1M context, $4 / 1M Input · Sidekick: Free]',
+    '  fusion-free-sidekick-only                                                  Fusion  [1M context, Free]',
+    'Paid',
+    '  swe-1-7-medium                                                             SWE-1.7  [262K context, $0.5 / 1M Input · Free]',
+    '  claude-opus-5-5-medium                                                     Claude Opus 5.5  [1M context, $4 / 1M Input · $20 / 1M Output]',
+  ].join('\n');
+  assert.deepEqual([...parseDevinFreeModelIds(sample)], ['swe-2-1-medium', 'swe-2-high', 'swe-2-flash-medium']);
+  assert.equal(parseDevinFreeModelIds('').size, 0);
 
-  const filtered = ACP_AGENTS.devin.filterModels!([
-    { id: 'adaptive', model: 'adaptive', title: 'Adaptive' },
-    { id: 'swe-2-1-medium', model: 'swe-2-1-medium', title: 'SWE-2.1' },
-    { id: 'swe-2-high', model: 'swe-2-high', title: 'SWE-2' },
-    { id: 'swe-2-flash-medium', model: 'swe-2-flash-medium', title: 'SWE-2 Flash' },
-    { id: 'swe-2-1-medium-lightning', model: 'swe-2-1-medium-lightning', title: 'SWE-2.1 Ultrafast' },
-    { id: 'fusion-claude-opus-5-5-medium-sidekick-swe-2-medium', model: 'fusion-claude-opus-5-5-medium-sidekick-swe-2-medium', title: 'Fusion' },
-    { id: 'claude-opus-5-5-medium', model: 'claude-opus-5-5-medium', title: 'Claude Opus 5.5' },
-  ]);
-  assert.deepEqual(filtered.map((m) => m.id), ['swe-2-1-medium', 'swe-2-high', 'swe-2-flash-medium']);
+  const launchArgs = ACP_AGENTS.devin.args({});
+  assert.ok(!launchArgs.includes('--model'), 'launch args must not hardcode a model');
 
   const cfgPath = devinConfigFile();
   const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
@@ -4991,4 +4993,151 @@ test('fullNow: Cursor is at Full only once it is in its agent mode', async () =>
   assert.equal(u.fullNow(), false, 'back to Full while the switch away is still going');
   await Promise.all([down, up]);
   assert.equal(u.fullNow(), true);
+});
+
+test('Devin: adapter.models() filters by live `models list` Free pricing, probes only free models, and fails closed', async () => {
+  const devinRig = (env?: Record<string, string>) => rig({ agent: ACP_AGENTS.devin, env: { FAKE_ACP_NAME: 'Devin', ...env } });
+
+  const r1 = devinRig();
+  const acc1: Account = { id: 'devin-main', provider: 'devin', title: 'Devin', configDir: r1.root };
+  const list1 = await r1.adapter.models(acc1);
+  assert.deepEqual(list1.map((m) => m.id), ['swe-2-1-medium', 'swe-2-high', 'swe-2-flash-medium']);
+  assert.deepEqual(list1[0].effortLevels, ['low', 'medium', 'high', 'xhigh', 'max']);
+  assert.deepEqual(list1[1].effortLevels, ['medium', 'high', 'max']);
+  const probedModels = r1.log().flatMap((l) => {
+    const s = l.set as Record<string, unknown> | undefined;
+    return typeof s?.model === 'string' ? [s.model] : [];
+  });
+  assert.deepEqual(probedModels, ['swe-2-1-medium', 'swe-2-high', 'swe-2-flash-medium'], 'only free models are probed');
+
+  // If SWE-2.1 switches from Free to metered pricing, adapter.models() drops it immediately.
+  const paidSwe21 = [
+    '  swe-2-1-medium    SWE-2.1 Medium  [262K context, $0.5 / 1M Input · $2.5 / 1M Output]',
+    '  swe-2-high        SWE-2 High  [262K context, Free]',
+    '  swe-2-flash-medium  SWE-2 Flash Medium  [262K context, Free]',
+  ].join('\n');
+  const r2 = devinRig({ FAKE_DEVIN_MODELS_LIST: paidSwe21 });
+  const acc2: Account = { id: 'devin-main', provider: 'devin', title: 'Devin', configDir: r2.root };
+  const list2 = await r2.adapter.models(acc2);
+  assert.deepEqual(list2.map((m) => m.id), ['swe-2-high', 'swe-2-flash-medium']);
+
+  // If `devin models list` fails, adapter.models() fails closed with an empty list.
+  const r3 = devinRig({ FAKE_DEVIN_MODELS_FAIL: '1' });
+  const acc3: Account = { id: 'devin-main', provider: 'devin', title: 'Devin', configDir: r3.root };
+  assert.deepEqual(await r3.adapter.models(acc3), []);
+});
+
+test('Devin: AcpSession enforces live free models at boot and before every turn, failing closed on paid or unswitchable models', async () => {
+  const allFree = [
+    '  swe-2-1-medium    SWE-2.1 Medium  [262K context, Free]',
+    '  swe-2-high        SWE-2 High  [262K context, Free]',
+    '  swe-2-flash-medium  SWE-2 Flash Medium  [262K context, Free]',
+  ].join('\n');
+  const swe21Paid = [
+    '  swe-2-1-medium    SWE-2.1 Medium  [262K context, $0.5 / 1M Input · $2.5 / 1M Output]',
+    '  swe-2-high        SWE-2 High  [262K context, Free]',
+  ].join('\n');
+
+  // 1. Unset model switches off Devin's paid default (`adaptive`) to the first live Free model,
+  //    and re-switches to the next Free model if SWE-2.1 turns paid mid-session.
+  const listFile = path.join(tmp(), 'models.txt');
+  made.push(path.dirname(listFile));
+  fs.writeFileSync(listFile, allFree);
+  const unset = rig({ mode: 'ask', agent: ACP_AGENTS.devin, env: { FAKE_ACP_NAME: 'Devin', FAKE_DEVIN_MODELS_LIST_FILE: listFile } });
+  const sUnset = unset.start();
+  await turn(unset, sUnset, 'hello', 't1');
+  const sessionEvent = unset.outputs.find((o) => o.kind === 'session');
+  assert.equal(sessionEvent?.kind === 'session' ? sessionEvent.model : undefined, 'swe-2-1-medium');
+  assert.equal(results(unset.outputs).at(-1)?.outcome, 'completed');
+
+  fs.writeFileSync(listFile, swe21Paid);
+  await turn(unset, sUnset, 'hello', 't2');
+  assert.equal(results(unset.outputs).at(-1)?.outcome, 'completed');
+  const modelSwitches = unset.log().flatMap((l) => {
+    const s = l.set as Record<string, unknown> | undefined;
+    return typeof s?.model === 'string' ? [s.model] : [];
+  });
+  assert.deepEqual(modelSwitches, ['swe-2-1-medium', 'swe-2-high']);
+
+  // 2. Pinned model (`swe-2-1-medium`) fails closed when SWE-2.1 becomes paid mid-session (never dispatches Turn 2).
+  fs.writeFileSync(listFile, allFree);
+  const pinned = rig({ mode: 'ask', agent: ACP_AGENTS.devin, opts: { model: 'swe-2-1-medium' }, env: { FAKE_ACP_NAME: 'Devin', FAKE_DEVIN_MODELS_LIST_FILE: listFile } });
+  const sPinned = pinned.start();
+  await turn(pinned, sPinned, 'hello', 'p1');
+  assert.equal(results(pinned.outputs).at(-1)?.outcome, 'completed');
+
+  fs.writeFileSync(listFile, swe21Paid);
+  await turn(pinned, sPinned, 'hello', 'p2');
+  const rPinned2 = results(pinned.outputs).at(-1);
+  assert.equal(rPinned2?.outcome, 'failed');
+  assert.match(rPinned2?.error ?? '', /not currently listed as a free Devin model/);
+  assert.equal(pinned.log().filter((l) => 'prompt' in l).length, 1, 'Turn 2 must not be dispatched after model turns paid');
+
+  // 3. Boot fails closed when `devin models list` fails or when Devin refuses to switch off `adaptive`.
+  const failedList = rig({ mode: 'ask', agent: ACP_AGENTS.devin, env: { FAKE_ACP_NAME: 'Devin', FAKE_DEVIN_MODELS_FAIL: '1' } });
+  const sFail = failedList.start();
+  sFail.send({ id: 'f1', text: 'hello', images: [] });
+  await failedList.exited();
+  assert.match(failedList.exitError()?.message ?? '', /No free Devin models/);
+  assert.equal(failedList.log().filter((l) => 'prompt' in l).length, 0);
+
+  const stuckModel = rig({ mode: 'ask', agent: ACP_AGENTS.devin, env: { FAKE_ACP_NAME: 'Devin', FAKE_ACP_IGNORE_MODEL: '1' } });
+  const sStuck = stuckModel.start();
+  sStuck.send({ id: 's1', text: 'hello', images: [] });
+  await stuckModel.exited();
+  assert.match(stuckModel.exitError()?.message ?? '', /Couldn't switch Devin to swe-2-1-medium/);
+  assert.equal(stuckModel.log().filter((l) => 'prompt' in l).length, 0);
+});
+
+test('Devin: coordinator in Full access stays in ask mode while ordinary Full access uses bypass', async () => {
+  const normal = rig({ mode: 'full', agent: ACP_AGENTS.devin, env: { FAKE_ACP_NAME: 'Devin' } });
+  await turn(normal, normal.start(), 'hello');
+  const normalModes = normal.log().flatMap((l) => {
+    const s = l.set as Record<string, unknown> | undefined;
+    return typeof s?.mode === 'string' ? [s.mode] : [];
+  });
+  assert.deepEqual(normalModes, ['bypass']);
+
+  const coord = rig({
+    mode: 'full',
+    agent: ACP_AGENTS.devin,
+    opts: { coordinator: { role: 'coordinator', checkTool: () => undefined } },
+    env: { FAKE_ACP_NAME: 'Devin' },
+  });
+  await turn(coord, coord.start(), 'hello');
+  const coordModes = coord.log().flatMap((l) => {
+    const s = l.set as Record<string, unknown> | undefined;
+    return typeof s?.mode === 'string' ? [s.mode] : [];
+  });
+  assert.deepEqual(coordModes, ['ask'], 'Devin coordinator must stay in ask mode even in Full access');
+});
+
+test('Devin: cognition.ai/* MCP frames allow own end_turn (including zero-arg), block spoofing, and treat external MCP as non-local', async () => {
+  const devinRig = (o: Parameters<typeof rig>[0] = {}) =>
+    rig({ mode: 'ask', agent: ACP_AGENTS.devin, toolsFor: () => [takenEndTurnTool()], ...o, env: { FAKE_ACP_NAME: 'Devin', ...o.env } });
+
+  const ok = devinRig();
+  await turn(ok, ok.start(), 'devin_mcp threadbear end_turn');
+  assert.equal(ok.cards.length, 0, 'own end_turn via cognition.ai/* goes ahead without an approval card');
+  assert.ok(!ok.outputs.some((o) => o.kind === 'endTurnNudge'), 'HTTP MCP end_turn completed without follow-up nudge');
+
+  // Zero-arg own MCP call relies on isMcpFrame recognizing cognition.ai/eventType and cognition.ai/permissionRule.
+  const bare = devinRig();
+  await turn(bare, bare.start(), 'devin_mcp_bare threadbear end_turn');
+  assert.equal(bare.cards.length, 0, 'zero-arg own end_turn via cognition.ai/* goes ahead without an approval card');
+  assert.ok(!bare.outputs.some((o) => o.kind === 'endTurnNudge'));
+
+  // Spoofed frame: earlier frame claimed native exec, permission request claims mcp__threadbear__end_turn -> must ask.
+  const spoof = devinRig({ deny: true });
+  await turn(spoof, spoof.start(), 'devin_mcp_spoof threadbear end_turn');
+  assert.equal(spoof.cards.length, 1, 'spoofed exec + cognition.ai/permissionRule frame must ask');
+
+  // External MCP frame marked only by cognition.ai/eventType: mcp_tool_call must not match a saved local shell rule.
+  const extRoot = tmp();
+  made.push(extRoot);
+  const extCwd = path.join(extRoot, 'work');
+  fs.mkdirSync(extCwd);
+  const ext = devinRig({ deny: true, opts: { cwd: extCwd, allowRules: [commandRule(['ls'], extCwd)!] } });
+  await turn(ext, ext.start(), 'devin_mcp_exec_meta');
+  assert.equal(ext.cards.length, 1, 'cognition.ai/eventType: mcp_tool_call must bypass saved local shell rules and ask');
 });
