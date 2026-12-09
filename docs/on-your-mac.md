@@ -709,10 +709,12 @@ output cannot renew image work. Rejected oversized output imports no images.
   `devin --config <temp config.json> acp --process-model in-process`
   for Devin threads, runs `devin --config <temp config.json> models list --process-model in-process`
   to check which non-Fusion, non-Ultrafast models currently carry a standalone
-  `Free` tag (failing closed if none are free or a requested model becomes paid),
+  `Free` tag (failing closed if none are free or a requested model becomes paid,
+  and resetting non-standard Ultrafast speed back to `standard`),
   and keeps a runner-owned config
-  file under your temp folder (`threadbear-devin-config-*`) disabling third-party
-  tool config imports (`claude`, `cursor`, `windsurf`, `opencode`, `zed`,
+  file under your temp folder (`threadbear-devin-config-*`) disabling subagents
+  (`subagents_enabled: false`, `disabled_tools: ["run_subagent", "read_subagent"]`)
+  and third-party tool config imports (`claude`, `cursor`, `windsurf`, `opencode`, `zed`,
   `codex`, `copilot`, `kiro`, `cloud`) while keeping `AGENTS.md` rules enabled.
   It runs `devin --version` on startup and `devin update` only when you press
   Update.

@@ -4921,6 +4921,8 @@ test('Devin parses live `devin models list` Free tags, isolates config imports, 
 
   const cfgPath = devinConfigFile();
   const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+  assert.equal(cfg.subagents_enabled, false);
+  assert.deepEqual(cfg.disabled_tools, ['run_subagent', 'read_subagent']);
   assert.equal(cfg.read_config_from.agents_standard, true);
   for (const k of ['cursor', 'windsurf', 'claude', 'copilot', 'codex', 'kiro', 'opencode', 'zed', 'cloud']) {
     assert.equal(cfg.read_config_from[k], false, `read_config_from.${k} must be false`);
@@ -5152,6 +5154,50 @@ test('Devin: AcpSession enforces live free models at boot and before every turn,
   await stuckModel.exited();
   assert.match(stuckModel.exitError()?.message ?? '', /Couldn't switch Devin to swe-2-1-medium/);
   assert.equal(stuckModel.log().filter((l) => 'prompt' in l).length, 0);
+
+  // 5. Stale learned account.defaultModel falls back to the next Free model when thread model is unset,
+  //    while an explicitly pinned thread model still fails closed.
+  const staleDefault = rig({ mode: 'ask', agent: ACP_AGENTS.devin, env: { FAKE_ACP_NAME: 'Devin', FAKE_DEVIN_MODELS_LIST: swe21Paid } });
+  staleDefault.account.defaultModel = 'swe-2-1-medium';
+  await turn(staleDefault, staleDefault.start(), 'hello', 'sd1');
+  const sdSession = staleDefault.outputs.find((o) => o.kind === 'session');
+  assert.equal(sdSession?.kind === 'session' ? sdSession.model : undefined, 'swe-2-high');
+  assert.equal(results(staleDefault.outputs).at(-1)?.outcome, 'completed');
+
+  const explicitPaid = rig({ mode: 'ask', agent: ACP_AGENTS.devin, opts: { model: 'swe-2-1-medium' }, env: { FAKE_ACP_NAME: 'Devin', FAKE_DEVIN_MODELS_LIST: swe21Paid } });
+  const sExp = explicitPaid.start();
+  sExp.send({ id: 'ep1', text: 'hello', images: [] });
+  await explicitPaid.exited();
+  assert.match(explicitPaid.exitError()?.message ?? '', /swe-2-1-medium is not currently listed as a free Devin model/);
+  assert.equal(explicitPaid.log().filter((l) => 'prompt' in l).length, 0);
+
+  // 6. `/fast` (Ultrafast speed) is reset back to `standard` before the next turn even when model id stays unchanged,
+  //    and fails closed if Devin refuses to reset speed.
+  const fastReset = rig({ mode: 'ask', agent: ACP_AGENTS.devin, env: { FAKE_ACP_NAME: 'Devin', FAKE_DEVIN_MODELS_LIST: allFree } });
+  const sFast = fastReset.start();
+  await turn(fastReset, sFast, '/fast', 'fast1');
+  await turn(fastReset, sFast, 'hello', 'fast2');
+  const promptsAfterFast = fastReset.log().filter((l) => 'prompt' in l);
+  assert.equal(promptsAfterFast.length, 2);
+  assert.equal(promptsAfterFast[1].speed, 'standard', 'speed must be reset to standard before the prompt after /fast');
+  const speedSets = fastReset.log().flatMap((l) => {
+    const s = l.set as Record<string, unknown> | undefined;
+    return typeof s?.speed === 'string' ? [s.speed] : [];
+  });
+  assert.deepEqual(speedSets, ['standard']);
+
+  const fastStuck = rig({ mode: 'ask', agent: ACP_AGENTS.devin, env: { FAKE_ACP_NAME: 'Devin', FAKE_DEVIN_MODELS_LIST: allFree, FAKE_ACP_IGNORE_SPEED: '1' } });
+  const sFastStuck = fastStuck.start();
+  await turn(fastStuck, sFastStuck, '/fast', 'fs1');
+  await turn(fastStuck, sFastStuck, 'hello', 'fs2');
+  const rFastStuck2 = results(fastStuck.outputs).at(-1);
+  assert.equal(rFastStuck2?.outcome, 'failed');
+  assert.match(rFastStuck2?.error ?? '', /Couldn't reset Devin speed to standard/);
+  assert.equal(fastStuck.log().filter((l) => 'prompt' in l).length, 1, 'prompt after /fast must not dispatch when speed cannot reset');
+
+  const bootUltrafast = rig({ mode: 'ask', agent: ACP_AGENTS.devin, env: { FAKE_ACP_NAME: 'Devin', FAKE_DEVIN_MODELS_LIST: allFree, FAKE_ACP_INITIAL_SPEED: 'ultrafast' } });
+  await turn(bootUltrafast, bootUltrafast.start(), 'hello', 'bu1');
+  assert.equal(bootUltrafast.log().find((l) => 'prompt' in l)?.speed, 'standard');
 });
 
 test('Devin: coordinator in Full access stays in ask mode while ordinary Full access uses bypass', async () => {

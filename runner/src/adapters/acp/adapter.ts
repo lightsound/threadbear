@@ -1014,7 +1014,7 @@ export class AcpSession implements AgentSession {
     }
     await this.applyMode();
     if (this.deps.agent.filterModels) {
-      await this.enforceAllowedModel(this.model ?? this.opts.account.defaultModel);
+      await this.enforceAllowedModel(this.model, { preferred: this.opts.account.defaultModel });
       if (!opts.resume) this.agentDefaultModel = this.modelNow();
     } else {
       if (!opts.resume) this.agentDefaultModel = this.modelNow();
@@ -1125,7 +1125,10 @@ export class AcpSession implements AgentSession {
 
   private modeChain: Promise<unknown> = Promise.resolve();
 
-  private async enforceAllowedModel(requested: string | undefined, preferDefault = false): Promise<void> {
+  private async enforceAllowedModel(
+    explicit: string | undefined,
+    opts: { preferred?: string; preferDefault?: boolean } = {},
+  ): Promise<void> {
     const filter = this.deps.agent.filterModels;
     if (!filter) return;
     const raw = modelChoices(this.configOptions);
@@ -1140,9 +1143,18 @@ export class AcpSession implements AgentSession {
       throw new Error(`No free ${providerName(this.deps.agent.provider)} models are currently available, so this turn was not started.`);
     }
     const current = this.modelNow();
-    const target = requested ?? (!preferDefault && current && allowed.some((c) => c.id === current) ? current : allowed[0]!.id);
-    if (!allowed.some((c) => c.id === target)) {
-      throw new Error(`${target} is not currently listed as a free ${providerName(this.deps.agent.provider)} model, so this turn was not started.`);
+    let target: string;
+    if (explicit !== undefined) {
+      if (!allowed.some((c) => c.id === explicit)) {
+        throw new Error(`${explicit} is not currently listed as a free ${providerName(this.deps.agent.provider)} model, so this turn was not started.`);
+      }
+      target = explicit;
+    } else if (!opts.preferDefault && current && allowed.some((c) => c.id === current)) {
+      target = current;
+    } else if (opts.preferred && allowed.some((c) => c.id === opts.preferred)) {
+      target = opts.preferred;
+    } else {
+      target = allowed[0]!.id;
     }
     if (current !== target) {
       const option = this.configOptions.find((o) => o.category === 'model');
@@ -1153,6 +1165,18 @@ export class AcpSession implements AgentSession {
       this.noteOptions(r ?? {});
       if (this.modelNow() !== target) {
         throw new Error(`Couldn't switch ${providerName(this.deps.agent.provider)} to ${target}, so this turn was not started.`);
+      }
+    }
+    // Devin exposes speed (standard / ultrafast) independently of model id;
+    // `/fast` or a resumed session can leave it on paid Ultrafast even when
+    // `model` is still a free SWE-2 id. Reset it to `standard` or fail closed.
+    const speedOpt = this.configOptions.find((o) => o.id === 'speed' || o.category === 'model_config');
+    if (speedOpt?.id && typeof speedOpt.currentValue === 'string' && speedOpt.currentValue !== 'standard') {
+      const r = await this.proc.request<SessionResult>('session/set_config_option', { sessionId: this.sessionId, configId: speedOpt.id, value: 'standard' });
+      this.noteOptions(r ?? {});
+      const after = this.configOptions.find((o) => o.id === speedOpt.id)?.currentValue;
+      if (after !== 'standard') {
+        throw new Error(`Couldn't reset ${providerName(this.deps.agent.provider)} speed to standard, so this turn was not started.`);
       }
     }
   }
@@ -2634,7 +2658,7 @@ export class AcpSession implements AgentSession {
       const modelChanged = this.modelChanged;
       if (this.deps.agent.filterModels) {
         this.modelChanged = false;
-        await this.enforceAllowedModel(this.model ?? this.opts.account.defaultModel, modelChanged);
+        await this.enforceAllowedModel(this.model, { preferred: this.opts.account.defaultModel, preferDefault: modelChanged });
       } else if (this.modelChanged) {
         this.modelChanged = false;
         await this.applyModel(this.model ?? this.opts.account.defaultModel ?? this.agentDefaultModel);

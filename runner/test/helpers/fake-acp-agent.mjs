@@ -88,6 +88,7 @@ const sessions = new Map();
 let mode = AGY ? 'default' : DEVIN ? 'accept-edits' : 'build';
 let model = GROK ? 'grok-4.7' : AGY ? 'gemini-3.8-flash' : DEVIN ? 'adaptive' : 'fake/one';
 let effort = OPENCODE_EFFORTS ? 'default' : DEVIN ? 'medium' : 'high';
+let speed = env.FAKE_ACP_INITIAL_SPEED ?? 'standard';
 const devinThoughtOptions = () =>
   model === 'swe-2-1-medium'
     ? [{ value: 'low', name: 'Low' }, { value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }, { value: 'xhigh', name: 'XHigh' }, { value: 'max', name: 'Max' }]
@@ -131,6 +132,7 @@ const configOptions = () =>
           ],
         },
         { id: 'thought_level', name: 'Thinking', category: 'thought_level', type: 'select', currentValue: effort, options: devinThoughtOptions() },
+        { id: 'speed', name: 'Speed', category: 'model_config', type: 'select', currentValue: speed, options: [{ value: 'standard', name: 'Standard' }, { value: 'ultrafast', name: 'Ultrafast' }] },
       ]
     : GROK
     ? [
@@ -361,9 +363,15 @@ async function callHttpMcp(server, name, args) {
 async function prompt(id, p) {
   const s = sessions.get(p.sessionId);
   const text = p.prompt.filter((b) => b.type === 'text').map((b) => b.text).join('\n');
-  log({ prompt: text, blocks: p.prompt.map((b) => b.type) });
+  log({ prompt: text, blocks: p.prompt.map((b) => b.type), ...(DEVIN ? { model, speed } : {}) });
   const last = text.split('\n').at(-1).trim();
   const [word, ...rest] = last.split(' ');
+  if (word === '/fast' && DEVIN) {
+    speed = 'ultrafast';
+    update(p.sessionId, { sessionUpdate: 'config_option_update', configOptions: configOptions() });
+    update(p.sessionId, { sessionUpdate: 'agent_message_chunk', messageId: 'm-fast', content: { type: 'text', text: 'Switched to SWE-2 High Ultrafast' } });
+    return send({ id, result: { stopReason: 'end_turn' } });
+  }
   if (word === 'hang') return; // answers only session/cancel
   // Cursor's words when its API can't be reached after its own retries (3 Dec).
   if (word === 'netdrop') return send({ id, error: { code: -32603, message: 'RetriableError: [unavailable] getaddrinfo ENOTFOUND agentn.global.api5.cursor.sh' } });
@@ -1121,6 +1129,7 @@ const handlers = {
       if (AGY && model !== 'gemini-4-neon' && effort === 'xhigh') effort = 'high';
     }
     if (p.configId === 'reasoning_effort' || p.configId === 'thinking_level' || p.configId === 'thought_level' || p.configId === 'effort') effort = p.value;
+    if (p.configId === 'speed' && !env.FAKE_ACP_IGNORE_SPEED) speed = p.value;
     log({ set: { [p.configId]: p.value } });
     return { configOptions: configOptions() };
   },

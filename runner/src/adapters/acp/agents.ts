@@ -990,6 +990,10 @@ export function devinConfigFile(): string {
   fs.writeFileSync(
     file,
     JSON.stringify({
+      // Disable subagents so built-in or workspace custom subagent profiles
+      // (e.g. .agents/agents/*.md) cannot bypass free-model enforcement.
+      subagents_enabled: false,
+      disabled_tools: ['run_subagent', 'read_subagent'],
       read_config_from: {
         agents_standard: true,
         cursor: false,
