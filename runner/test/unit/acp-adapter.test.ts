@@ -5109,7 +5109,7 @@ test('Devin: AcpSession enforces live free models at boot and before every turn,
   sBootAuth.send({ id: 'ba1', text: 'hello', images: [] });
   await bootAuthFail.exited();
   assert.equal((bootAuthFail.exitError() as { errorKind?: unknown } | null)?.errorKind, 'auth');
-  assert.match(bootAuthFail.exitError()?.message ?? '', /devin auth login/);
+  assert.match(bootAuthFail.exitError()?.message ?? '', /^Devin needs a sign-in\. Run `devin auth login` in a terminal, then send this again/);
   assert.doesNotMatch(bootAuthFail.exitError()?.message ?? '', /No free Devin models/);
   assert.equal(bootAuthFail.log().filter((l) => 'prompt' in l).length, 0);
 
