@@ -907,7 +907,7 @@ export function parseDevinFreeModelIds(stdout: string): Set<string> {
 
 const DEVIN_MODELS_LIST_TIMEOUT_MS = 15_000;
 
-export function devinFreeModelIds(binary: string, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<Set<string>> {
+function devinFreeModelIds(binary: string, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<Set<string>> {
   return new Promise((resolve) => {
     const procEnv: Record<string, string> = {};
     for (const [k, v] of Object.entries(env)) {
