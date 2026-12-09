@@ -887,13 +887,16 @@ export function devinDataDir(home: string, env: NodeJS.ProcessEnv = process.env)
   return xdg ? path.join(xdg, 'devin') : path.join(home, '.local', 'share', 'devin');
 }
 
+const DEVIN_MODEL_LINE = /^\s{2}([a-z0-9][a-z0-9._-]*)\s+(.+?)\s+\[([^\]]+)\]\s*$/i;
+const DEVIN_AUTH_TEXT = /\b(?:not logged in(?:to)?|sign in required|unauthenticated|authentication required|auth(?:entication)? failed|please log in|devin auth login)\b/i;
+
 // Parses `devin models list` stdout and returns non-Fusion, non-Ultrafast model
 // UIDs that carry a standalone `Free` pricing tag (never `Sidekick: Free` or
-// `$...` metered rates). Fails closed (empty set) when none match.
+// `$...` metered rates).
 export function parseDevinFreeModelIds(stdout: string): Set<string> {
   const ids = new Set<string>();
   for (const line of stdout.split(/\r?\n/)) {
-    const m = /^\s{2}([a-z0-9][a-z0-9._-]*)\s+(.+?)\s+\[([^\]]+)\]\s*$/i.exec(line);
+    const m = DEVIN_MODEL_LINE.exec(line);
     if (!m) continue;
     const id = m[1]!;
     const meta = m[3]!;
@@ -908,7 +911,7 @@ export function parseDevinFreeModelIds(stdout: string): Set<string> {
 const DEVIN_MODELS_LIST_TIMEOUT_MS = 15_000;
 
 export function devinFreeModelIds(binary: string, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<Set<string>> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const procEnv: Record<string, string> = {};
     for (const [k, v] of Object.entries(env)) {
       if (v !== undefined) procEnv[k] = v;
@@ -916,10 +919,26 @@ export function devinFreeModelIds(binary: string, env: NodeJS.ProcessEnv, signal
     execFile(
       binary,
       ['--config', devinConfigFile(), 'models', 'list', '--process-model', 'in-process'],
-      { env: procEnv, timeout: DEVIN_MODELS_LIST_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024, signal },
-      (err, stdout) => {
-        if (err || typeof stdout !== 'string') return resolve(new Set());
-        resolve(parseDevinFreeModelIds(stdout));
+      { env: procEnv, timeout: DEVIN_MODELS_LIST_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024, encoding: 'utf8', signal },
+      (err, stdout, stderr) => {
+        const out = typeof stdout === 'string' ? stdout : '';
+        const errOut = typeof stderr === 'string' ? stderr : '';
+        if (err) {
+          const detail = err.killed && !signal?.aborted ? 'timed out' : errOut.trim() || out.trim() || err.message;
+          if (DEVIN_AUTH_TEXT.test(`${errOut}\n${out}\n${err.message}`)) {
+            return reject(Object.assign(new Error(`Devin needs a sign-in. Run \`devin auth login\` in a terminal, then send this again (${detail}).`), { errorKind: 'auth' }));
+          }
+          return reject(new Error(`Couldn't check free Devin models (${detail}).`, { cause: err }));
+        }
+        const hasModelLines = out.split(/\r?\n/).some((line) => DEVIN_MODEL_LINE.test(line));
+        if (!hasModelLines) {
+          const detail = out.trim() || errOut.trim() || 'empty output';
+          if (DEVIN_AUTH_TEXT.test(`${errOut}\n${out}`)) {
+            return reject(Object.assign(new Error(`Devin needs a sign-in. Run \`devin auth login\` in a terminal, then send this again (${detail}).`), { errorKind: 'auth' }));
+          }
+          return reject(new Error(`Couldn't read Devin's model list (${detail}).`));
+        }
+        resolve(parseDevinFreeModelIds(out));
       },
     );
   });
