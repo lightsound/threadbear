@@ -387,7 +387,10 @@ export class AcpAdapter implements AgentAdapter {
           if (plan) this.lastPlan = plan;
         }
         const rawChoices = modelChoices(r?.configOptions, r?.models);
-        const choices = this.deps.agent.filterModels ? this.deps.agent.filterModels(rawChoices) : rawChoices;
+        const bin = this.binary();
+        const choices = this.deps.agent.filterModels
+          ? await this.deps.agent.filterModels(rawChoices, { binary: bin, env: this.env(account, bin), signal })
+          : rawChoices;
         if (!r?.sessionId || !choices.length || choices.some((c) => c.effortLevels?.length)) return choices;
         if (providerInfo(this.provider).effort === 'none') return choices;
         const modelOpt = r.configOptions?.find((o) => o.category === 'model');
@@ -819,6 +822,7 @@ export class AcpSession implements AgentSession {
   private shellPollTimer?: NodeJS.Timeout;
   private isShellPidAlive: (pid: number) => boolean;
   private probeSubagentsFn: (ids: string[]) => OpencodeSubagentProbe;
+  private readonly procEnv: Record<string, string | undefined>;
   private exitPromise: Promise<void>;
   private resolveExit!: () => void;
 
@@ -844,6 +848,7 @@ export class AcpSession implements AgentSession {
     });
     this.trusted = deps.agent.trusts?.(opts.cwd) ?? false;
     this.binary = binary;
+    this.procEnv = env;
     this.startRefusal = deps.agent.refuses?.({ cwd: opts.cwd, mode: 'ask', trusted: this.trusted, binary });
     const args = deps.agent.args({ dataDir: deps.dataDir, trusted: this.trusted, binary });
     this.guard = deps.agent.guardName?.(args);
@@ -1008,8 +1013,13 @@ export class AcpSession implements AgentSession {
       this.preamble = [!isHelper && defs.length ? toolGuidance(defs) : '', !isHelper && defs.length ? (deps.extraGuidance?.() ?? '') : '', deps.agent.folderNote?.(opts.cwd) ?? '', opts.instructions ?? ''].filter(Boolean).join('\n\n') || undefined;
     }
     await this.applyMode();
-    if (!opts.resume) this.agentDefaultModel = this.modelNow();
-    if (this.model) await this.applyModel(this.model);
+    if (this.deps.agent.filterModels) {
+      await this.enforceAllowedModel(this.model ?? this.opts.account.defaultModel);
+      if (!opts.resume) this.agentDefaultModel = this.modelNow();
+    } else {
+      if (!opts.resume) this.agentDefaultModel = this.modelNow();
+      if (this.model) await this.applyModel(this.model);
+    }
     if (this.effort !== undefined || opts.resume) await this.applyEffort(this.effort);
     const model = this.modelNow();
     this.sink.output({ kind: 'session', nativeSessionId: this.sessionId, ...(model ? { model } : {}) });
@@ -1110,6 +1120,32 @@ export class AcpSession implements AgentSession {
   }
 
   private modeChain: Promise<unknown> = Promise.resolve();
+
+  private async enforceAllowedModel(requested: string | undefined, preferDefault = false): Promise<void> {
+    const filter = this.deps.agent.filterModels;
+    if (!filter) return;
+    const raw = modelChoices(this.configOptions);
+    const allowed = await filter(raw, { binary: this.binary, env: this.procEnv });
+    if (!allowed.length) {
+      throw new Error(`No free ${providerName(this.deps.agent.provider)} models are currently available, so this turn was not started.`);
+    }
+    const current = this.modelNow();
+    const target = requested ?? (!preferDefault && current && allowed.some((c) => c.id === current) ? current : allowed[0]!.id);
+    if (!allowed.some((c) => c.id === target)) {
+      throw new Error(`${target} is not currently listed as a free ${providerName(this.deps.agent.provider)} model, so this turn was not started.`);
+    }
+    if (current !== target) {
+      const option = this.configOptions.find((o) => o.category === 'model');
+      if (!option?.id) {
+        throw new Error(`Couldn't switch ${providerName(this.deps.agent.provider)} to ${target}, so this turn was not started.`);
+      }
+      const r = await this.proc.request<SessionResult>('session/set_config_option', { sessionId: this.sessionId, configId: option.id, value: target });
+      this.noteOptions(r ?? {});
+      if (this.modelNow() !== target) {
+        throw new Error(`Couldn't switch ${providerName(this.deps.agent.provider)} to ${target}, so this turn was not started.`);
+      }
+    }
+  }
 
   private async applyModel(model: string | undefined): Promise<void> {
     const option = this.configOptions.find((o) => o.category === 'model');
@@ -2575,7 +2611,10 @@ export class AcpSession implements AgentSession {
       // Between turns, so the next message takes any change made during this one.
       await this.applyMode();
       const modelChanged = this.modelChanged;
-      if (this.modelChanged) {
+      if (this.deps.agent.filterModels) {
+        this.modelChanged = false;
+        await this.enforceAllowedModel(this.model ?? this.opts.account.defaultModel, modelChanged);
+      } else if (this.modelChanged) {
         this.modelChanged = false;
         await this.applyModel(this.model ?? this.opts.account.defaultModel ?? this.agentDefaultModel);
       }

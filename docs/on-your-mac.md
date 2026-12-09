@@ -653,9 +653,11 @@ output cannot renew image work. Rejected oversized output imports no images.
 - **When Devin CLI (`devin`) is installed and signed in**
   (`devinPath` in `runner.json`, `~/.local/bin/devin`, or `devin` on your PATH,
   with `~/.local/share/devin/credentials.toml` present, never opened), it starts
-  `devin --config <temp config.json> acp --model swe-2-1-medium --process-model in-process`
-  for Devin threads, filters advertised models to the free standard-speed SWE-2
-  family (`SWE-2.1`, `SWE-2`, `SWE-2 Flash`), and keeps a runner-owned config
+  `devin --config <temp config.json> acp --process-model in-process`
+  for Devin threads, runs `devin --config <temp config.json> models list --process-model in-process`
+  to check which non-Fusion, non-Ultrafast models currently carry a standalone
+  `Free` tag (failing closed if none are free or a requested model becomes paid),
+  and keeps a runner-owned config
   file under your temp folder (`threadbear-devin-config-*`) disabling third-party
   tool config imports (`claude`, `cursor`, `windsurf`, `opencode`, `zed`,
   `codex`, `copilot`, `kiro`, `cloud`) while keeping `AGENTS.md` rules enabled.

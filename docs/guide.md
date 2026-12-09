@@ -1999,9 +1999,10 @@ its card is still read from the reply. Cursor can't be told to always ask, so it
 and Plan first threads run in its read-only modes and can't change
 anything; to let Cursor change files, use Full access. Devin CLI (`devin acp`,
 set `devinPath` in `runner.json` if it isn't on your PATH, sign in with
-`devin auth login`) works the same way: Threadbear exposes only the free
-standard-speed SWE-2 family models (`SWE-2.1`, `SWE-2`, `SWE-2 Flash`), keeps
-Ask, Auto and Plan first read-only, and uses `bypass` only in Full access. Grok's own settings
+`devin auth login`) works the same way: Threadbear checks `devin models list`
+and exposes only standard-speed models currently marked `Free` (refusing to
+start a turn if a model is no longer free), keeps Ask, Auto and Plan first
+read-only, and uses `bypass` only in Full access. Grok's own settings
 (including your `~/.claude/settings.json`, which it reads) can tell it to
 go ahead by itself, so Threadbear starts it with a hook of its own that
 sends every write, command, web search and MCP tool call to you first,

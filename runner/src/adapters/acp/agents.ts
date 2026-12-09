@@ -1,7 +1,7 @@
 // The agents Threadbear runs over ACP, one row each: everything that differs
 // between them. A new agent is a row here, a row in providers.ts and its
 // line in docs/on-your-mac.md.
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -133,8 +133,11 @@ export type AcpAgent = {
   // delivers <background-result> over its background ACP turn fiber).
   wakesAfterTasks?: boolean;
   // Filters the model list session/new advertises before thought_level probing
-  // (Devin exposes 161 models including Fusion; restrict to the free SWE-2 family).
-  filterModels?(choices: ModelChoice[]): ModelChoice[];
+  // and verifies a session's model is still allowed before running a turn.
+  filterModels?(
+    choices: ModelChoice[],
+    ctx: { binary: string; env: NodeJS.ProcessEnv; signal?: AbortSignal },
+  ): Promise<ModelChoice[]> | ModelChoice[];
 };
 
 // Cursor's CLI installs as ~/.local/bin/agent, a link into
@@ -843,7 +846,7 @@ export const ACP_AGENTS: Record<AcpProvider, AcpAgent> = {
       const candidates = [path.join(home, '.local', 'bin', 'devin'), onPath('devin', pathEnv)];
       return candidates.find((f): f is string => Boolean(f) && isExecutableFile(f!) && isDevinBinary(f!));
     },
-    args: () => ['--config', devinConfigFile(), 'acp', '--model', 'swe-2-1-medium', '--process-model', 'in-process'],
+    args: () => ['--config', devinConfigFile(), 'acp', '--process-model', 'in-process'],
     updateArgs: ['update'],
     env: () => ({}),
     identifies: (init) => Boolean(init.authMethods?.some((m) => m.id === 'devin-browser')) || init.agentInfo?.name === 'affogato' || /devin/i.test(init.agentInfo?.title ?? ''),
@@ -862,7 +865,10 @@ export const ACP_AGENTS: Record<AcpProvider, AcpAgent> = {
       path.join(cwd, '.devin', 'mcp_config.local.json'),
     ],
     mcpToolName: devinMcpToolName,
-    filterModels: (choices) => choices.filter((c) => isDevinFreeModel(c.id)),
+    async filterModels(choices, { binary, env, signal }) {
+      const free = await devinFreeModelIds(binary, env, signal);
+      return choices.filter((c) => free.has(c.id));
+    },
   },
 };
 
@@ -881,13 +887,42 @@ export function devinDataDir(home: string, env: NodeJS.ProcessEnv = process.env)
   return xdg ? path.join(xdg, 'devin') : path.join(home, '.local', 'share', 'devin');
 }
 
-// Devin Pro includes standard-speed SWE-2 family models at $0 quota cost
-// (SWE-2.1, SWE-2, SWE-2 Flash). Exclude Fusion pairings, Ultrafast
-// (*-lightning) variants, legacy SWE-1.x, Adaptive, and paid third-party models.
-const DEVIN_FREE_SWE2_MODEL = /^swe-2(?:-\d+|-flash)?(?:-(?:low|medium|high|xhigh|max))?$/i;
+// Parses `devin models list` stdout and returns non-Fusion, non-Ultrafast model
+// UIDs that carry a standalone `Free` pricing tag (never `Sidekick: Free` or
+// `$...` metered rates). Fails closed (empty set) when none match.
+export function parseDevinFreeModelIds(stdout: string): Set<string> {
+  const ids = new Set<string>();
+  for (const line of stdout.split(/\r?\n/)) {
+    const m = /^\s{2}([a-z0-9][a-z0-9._-]*)\s+(.+?)\s+\[([^\]]+)\]\s*$/i.exec(line);
+    if (!m) continue;
+    const id = m[1]!;
+    const meta = m[3]!;
+    if (/^fusion-/i.test(id) || /-lightning$/i.test(id)) continue;
+    if (meta.includes('$')) continue;
+    const parts = meta.split(',').map((p) => p.trim());
+    if (parts.some((p) => /^free$/i.test(p))) ids.add(id);
+  }
+  return ids;
+}
 
-export function isDevinFreeModel(id: string): boolean {
-  return DEVIN_FREE_SWE2_MODEL.test(id.trim());
+const DEVIN_MODELS_LIST_TIMEOUT_MS = 15_000;
+
+export function devinFreeModelIds(binary: string, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<Set<string>> {
+  return new Promise((resolve) => {
+    const procEnv: Record<string, string> = {};
+    for (const [k, v] of Object.entries(env)) {
+      if (v !== undefined) procEnv[k] = v;
+    }
+    execFile(
+      binary,
+      ['--config', devinConfigFile(), 'models', 'list', '--process-model', 'in-process'],
+      { env: procEnv, timeout: DEVIN_MODELS_LIST_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024, signal },
+      (err, stdout) => {
+        if (err || typeof stdout !== 'string') return resolve(new Set());
+        resolve(parseDevinFreeModelIds(stdout));
+      },
+    );
+  });
 }
 
 export function devinMcpToolName(call: AcpToolCall): string | undefined {
