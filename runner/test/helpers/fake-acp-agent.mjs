@@ -39,7 +39,13 @@ import readline from 'node:readline';
 
 const env = process.env;
 if (process.argv.includes('models') && process.argv.includes('list')) {
-  if (env.FAKE_DEVIN_MODELS_FAIL) process.exit(1);
+  if (env.FAKE_DEVIN_MODELS_FAIL || (env.FAKE_DEVIN_MODELS_FAIL_FILE && fs.existsSync(env.FAKE_DEVIN_MODELS_FAIL_FILE))) {
+    const errMsg = env.FAKE_DEVIN_MODELS_FAIL_FILE && fs.existsSync(env.FAKE_DEVIN_MODELS_FAIL_FILE)
+      ? fs.readFileSync(env.FAKE_DEVIN_MODELS_FAIL_FILE, 'utf8').trim()
+      : env.FAKE_DEVIN_MODELS_STDERR ?? 'devin models list failed';
+    if (errMsg) process.stderr.write(`${errMsg}\n`);
+    process.exit(1);
+  }
   const out = env.FAKE_DEVIN_MODELS_LIST_FILE
     ? fs.readFileSync(env.FAKE_DEVIN_MODELS_LIST_FILE, 'utf8')
     : env.FAKE_DEVIN_MODELS_LIST ?? [

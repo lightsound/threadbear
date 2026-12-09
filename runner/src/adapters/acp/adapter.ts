@@ -1129,7 +1129,13 @@ export class AcpSession implements AgentSession {
     const filter = this.deps.agent.filterModels;
     if (!filter) return;
     const raw = modelChoices(this.configOptions);
-    const allowed = await filter(raw, { binary: this.binary, env: this.procEnv });
+    let allowed: ModelChoice[];
+    try {
+      allowed = await filter(raw, { binary: this.binary, env: this.procEnv });
+    } catch (e) {
+      this.deps.log.warn('could not check allowed models', { threadId: this.opts.threadId, provider: this.deps.agent.provider, error: String(e) });
+      throw e;
+    }
     if (!allowed.length) {
       throw new Error(`No free ${providerName(this.deps.agent.provider)} models are currently available, so this turn was not started.`);
     }
@@ -2700,7 +2706,7 @@ export class AcpSession implements AgentSession {
         this.closeOpenMcpCalls('Failed');
         this.emit(this.normalizer.closeOpen('Failed'));
         this.suppressedToolIds.clear();
-        const auth = e instanceof AcpRpcError && e.code === AUTH_REQUIRED;
+        const auth = (e instanceof AcpRpcError && e.code === AUTH_REQUIRED) || (e instanceof Error && (e as { errorKind?: unknown }).errorKind === 'auth');
         result = { outcome: turn.interrupted ? 'interrupted' : 'failed', durationMs: Math.max(0, this.now() - turn.startedAt), ...(auth ? { errorKind: 'auth' as const } : {}) };
         if (!turn.interrupted) Object.assign(result, auth ? { error: (e as Error).message } : this.failureFor(turn, e));
       }

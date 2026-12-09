@@ -5021,10 +5021,32 @@ test('Devin: adapter.models() filters by live `models list` Free pricing, probes
   const list2 = await r2.adapter.models(acc2);
   assert.deepEqual(list2.map((m) => m.id), ['swe-2-high', 'swe-2-flash-medium']);
 
-  // If `devin models list` fails, adapter.models() fails closed with an empty list.
-  const r3 = devinRig({ FAKE_DEVIN_MODELS_FAIL: '1' });
+  // If `devin models list` succeeds with only paid models, adapter.models() returns [].
+  const allPaid = [
+    '  swe-2-1-medium    SWE-2.1 Medium  [262K context, $0.5 / 1M Input · $2.5 / 1M Output]',
+    '  swe-2-high        SWE-2 High  [262K context, $0.5 / 1M Input · $2.5 / 1M Output]',
+  ].join('\n');
+  const r3 = devinRig({ FAKE_DEVIN_MODELS_LIST: allPaid });
   const acc3: Account = { id: 'devin-main', provider: 'devin', title: 'Devin', configDir: r3.root };
   assert.deepEqual(await r3.adapter.models(acc3), []);
+
+  // If `devin models list` fails (timeout/network/auth/exit!=0), adapter.models() rejects
+  // so runner.ts keeps the previously saved model list instead of overwriting it with [].
+  const r4 = devinRig({ FAKE_DEVIN_MODELS_FAIL: '1', FAKE_DEVIN_MODELS_STDERR: 'request timed out' });
+  const acc4: Account = { id: 'devin-main', provider: 'devin', title: 'Devin', configDir: r4.root };
+  await assert.rejects(() => r4.adapter.models(acc4), /Couldn't check free Devin models \(request timed out\)/);
+
+  const r5 = devinRig({ FAKE_DEVIN_MODELS_FAIL: '1', FAKE_DEVIN_MODELS_STDERR: 'Not logged in to Devin' });
+  const acc5: Account = { id: 'devin-main', provider: 'devin', title: 'Devin', configDir: r5.root };
+  await assert.rejects(
+    () => r5.adapter.models(acc5),
+    (e: unknown) => (e as { errorKind?: unknown } | null)?.errorKind === 'auth' && /devin auth login/.test((e as Error).message),
+  );
+
+  // Exit 0 with unparseable/empty output also rejects rather than silently wiping models.
+  const r6 = devinRig({ FAKE_DEVIN_MODELS_LIST: '' });
+  const acc6: Account = { id: 'devin-main', provider: 'devin', title: 'Devin', configDir: r6.root };
+  await assert.rejects(() => r6.adapter.models(acc6), /Couldn't read Devin's model list/);
 });
 
 test('Devin: AcpSession enforces live free models at boot and before every turn, failing closed on paid or unswitchable models', async () => {
@@ -5036,6 +5058,10 @@ test('Devin: AcpSession enforces live free models at boot and before every turn,
   const swe21Paid = [
     '  swe-2-1-medium    SWE-2.1 Medium  [262K context, $0.5 / 1M Input · $2.5 / 1M Output]',
     '  swe-2-high        SWE-2 High  [262K context, Free]',
+  ].join('\n');
+  const allPaid = [
+    '  swe-2-1-medium    SWE-2.1 Medium  [262K context, $0.5 / 1M Input · $2.5 / 1M Output]',
+    '  swe-2-high        SWE-2 High  [262K context, $0.5 / 1M Input · $2.5 / 1M Output]',
   ].join('\n');
 
   // 1. Unset model switches off Devin's paid default (`adaptive`) to the first live Free model,
@@ -5073,12 +5099,38 @@ test('Devin: AcpSession enforces live free models at boot and before every turn,
   assert.match(rPinned2?.error ?? '', /not currently listed as a free Devin model/);
   assert.equal(pinned.log().filter((l) => 'prompt' in l).length, 1, 'Turn 2 must not be dispatched after model turns paid');
 
-  // 3. Boot fails closed when `devin models list` fails or when Devin refuses to switch off `adaptive`.
-  const failedList = rig({ mode: 'ask', agent: ACP_AGENTS.devin, env: { FAKE_ACP_NAME: 'Devin', FAKE_DEVIN_MODELS_FAIL: '1' } });
+  // 3. Mid-session `devin models list` failure surfaces the real error (including auth errorKind) instead of "No free Devin models".
+  const failFile = path.join(tmp(), 'fail.txt');
+  made.push(path.dirname(failFile));
+  const midFail = rig({ mode: 'ask', agent: ACP_AGENTS.devin, env: { FAKE_ACP_NAME: 'Devin', FAKE_DEVIN_MODELS_LIST: allFree, FAKE_DEVIN_MODELS_FAIL_FILE: failFile } });
+  const sMidFail = midFail.start();
+  await turn(midFail, sMidFail, 'hello', 'm1');
+  assert.equal(results(midFail.outputs).at(-1)?.outcome, 'completed');
+
+  fs.writeFileSync(failFile, 'Not logged in to Devin');
+  await turn(midFail, sMidFail, 'hello', 'm2');
+  const rMidFail2 = results(midFail.outputs).at(-1);
+  assert.equal(rMidFail2?.outcome, 'failed');
+  assert.equal(rMidFail2?.errorKind, 'auth');
+  assert.match(rMidFail2?.error ?? '', /devin auth login/);
+  assert.doesNotMatch(rMidFail2?.error ?? '', /No free Devin models/);
+  assert.equal(midFail.log().filter((l) => 'prompt' in l).length, 1, 'Turn 2 must not be dispatched when models list fails');
+
+  // 4. Boot fails closed with "No free Devin models" when list succeeds with 0 free models,
+  //    with the real error when `models list` fails, and when Devin refuses to switch off `adaptive`.
+  const noFree = rig({ mode: 'ask', agent: ACP_AGENTS.devin, env: { FAKE_ACP_NAME: 'Devin', FAKE_DEVIN_MODELS_LIST: allPaid } });
+  const sNoFree = noFree.start();
+  sNoFree.send({ id: 'nf1', text: 'hello', images: [] });
+  await noFree.exited();
+  assert.match(noFree.exitError()?.message ?? '', /No free Devin models/);
+  assert.equal(noFree.log().filter((l) => 'prompt' in l).length, 0);
+
+  const failedList = rig({ mode: 'ask', agent: ACP_AGENTS.devin, env: { FAKE_ACP_NAME: 'Devin', FAKE_DEVIN_MODELS_FAIL: '1', FAKE_DEVIN_MODELS_STDERR: 'connection timed out' } });
   const sFail = failedList.start();
   sFail.send({ id: 'f1', text: 'hello', images: [] });
   await failedList.exited();
-  assert.match(failedList.exitError()?.message ?? '', /No free Devin models/);
+  assert.match(failedList.exitError()?.message ?? '', /Couldn't check free Devin models \(connection timed out\)/);
+  assert.doesNotMatch(failedList.exitError()?.message ?? '', /No free Devin models/);
   assert.equal(failedList.log().filter((l) => 'prompt' in l).length, 0);
 
   const stuckModel = rig({ mode: 'ask', agent: ACP_AGENTS.devin, env: { FAKE_ACP_NAME: 'Devin', FAKE_ACP_IGNORE_MODEL: '1' } });
