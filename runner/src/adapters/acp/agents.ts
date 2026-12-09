@@ -876,7 +876,7 @@ export function isDevinBinary(file: string): boolean {
   return /(^|\/)devin(\/|$)/.test(real) || /^devin(?:\.exe)?$/i.test(path.basename(real));
 }
 
-export function devinDataDir(home: string, env: NodeJS.ProcessEnv = process.env): string {
+function devinDataDir(home: string, env: NodeJS.ProcessEnv = process.env): string {
   const xdg = home === os.homedir() ? env.XDG_DATA_HOME?.trim() : undefined;
   return xdg ? path.join(xdg, 'devin') : path.join(home, '.local', 'share', 'devin');
 }
