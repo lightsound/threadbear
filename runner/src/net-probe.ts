@@ -27,6 +27,8 @@ const HOSTS: Record<Provider, string> = {
   grok: 'cli-chat-proxy.grok.com',
   // Gemini on a Google plan goes through Google's Code Assist service.
   antigravity: 'cloudcode-pa.googleapis.com',
+  // Devin CLI's inference API server.
+  devin: 'server.codeium.com',
 };
 
 const OPENCODE_HOSTS: Record<string, string> = {

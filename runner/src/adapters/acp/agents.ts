@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { Account, PermissionMode, Provider } from '../../protocol.ts';
+import type { Account, ModelChoice, PermissionMode, Provider } from '../../protocol.ts';
 import type { AcpToolCall } from './normalize.ts';
 import type { InitializeResult } from './connection.ts';
 import { isExecutableFile, onPath } from '../../platform.ts';
@@ -15,7 +15,7 @@ import { agyCliLimits, agyLimits } from './agy-usage.ts';
 import { readCursorUsage } from './cursor-usage.ts';
 import type { AdapterOutput } from '../types.ts';
 
-export type AcpProvider = Extract<Provider, 'cursor' | 'opencode' | 'grok' | 'antigravity'>;
+export type AcpProvider = Extract<Provider, 'cursor' | 'opencode' | 'grok' | 'antigravity' | 'devin'>;
 type AcpLimits = Extract<AdapterOutput, { kind: 'limits' }>;
 
 // What a process is started for: the runner's data dir (where Grok's hook
@@ -132,6 +132,9 @@ export type AcpAgent = {
   // Starts a turn of its own when a background shell finishes (OpenCode 2
   // delivers <background-result> over its background ACP turn fiber).
   wakesAfterTasks?: boolean;
+  // Filters the model list session/new advertises before thought_level probing
+  // (Devin exposes 161 models including Fusion; restrict to the free SWE-2 family).
+  filterModels?(choices: ModelChoice[]): ModelChoice[];
 };
 
 // Cursor's CLI installs as ~/.local/bin/agent, a link into
@@ -828,7 +831,146 @@ export const ACP_AGENTS: Record<AcpProvider, AcpAgent> = {
     },
   },
   antigravity: ANTIGRAVITY,
+  devin: {
+    provider: 'devin',
+    accountId: 'devin-main',
+    title: 'Devin',
+    configDir: (home) => devinDataDir(home),
+    // Credentials written by `devin auth login`; only existence is checked.
+    loggedIn: (home) => fs.existsSync(path.join(devinDataDir(home), 'credentials.toml')),
+    findBinary({ explicit, home, pathEnv }) {
+      if (explicit) return path.isAbsolute(explicit) && isExecutableFile(explicit) ? explicit : undefined;
+      const candidates = [path.join(home, '.local', 'bin', 'devin'), onPath('devin', pathEnv)];
+      return candidates.find((f): f is string => Boolean(f) && isExecutableFile(f!) && isDevinBinary(f!));
+    },
+    args: () => ['--config', devinConfigFile(), 'acp', '--model', 'swe-2-1-medium', '--process-model', 'in-process'],
+    updateArgs: ['update'],
+    env: () => ({}),
+    identifies: (init) => Boolean(init.authMethods?.some((m) => m.id === 'devin-browser')) || init.agentInfo?.name === 'affogato' || /devin/i.test(init.agentInfo?.title ?? ''),
+    // Devin's ACP modes are accept-edits, smart, ask, plan and bypass (no
+    // ask-on-every-edit mode). Keep Ask/Auto/Plan read-only and use bypass only
+    // in Full access, mirroring Cursor.
+    modeFor: (mode) => (mode === 'full' ? 'bypass' : mode === 'plan' ? 'plan' : 'ask'),
+    refuses: ({ cwd, mode }) =>
+      mode !== 'full' && folderDevinConfig(cwd)
+        ? `This folder has Devin project config (${folderDevinConfig(cwd)}), which can load hooks or MCP servers before anything can ask you. Use Full access, or remove .devin, then send this again.`
+        : undefined,
+    takesMcpServers: true,
+    mcpConfigFiles: (home, cwd) => [
+      path.join(home, '.config', 'devin', 'mcp_config.json'),
+      path.join(cwd, '.devin', 'mcp_config.json'),
+      path.join(cwd, '.devin', 'mcp_config.local.json'),
+    ],
+    mcpToolName: devinMcpToolName,
+    filterModels: (choices) => choices.filter((c) => isDevinFreeModel(c.id)),
+  },
 };
+
+export function isDevinBinary(file: string): boolean {
+  let real: string;
+  try {
+    real = fs.realpathSync(file);
+  } catch {
+    return false;
+  }
+  return /(^|\/)devin(\/|$)/.test(real) || /^devin(?:\.exe)?$/i.test(path.basename(real));
+}
+
+export function devinDataDir(home: string, env: NodeJS.ProcessEnv = process.env): string {
+  const xdg = home === os.homedir() ? env.XDG_DATA_HOME?.trim() : undefined;
+  return xdg ? path.join(xdg, 'devin') : path.join(home, '.local', 'share', 'devin');
+}
+
+// Devin Pro includes standard-speed SWE-2 family models at $0 quota cost
+// (SWE-2.1, SWE-2, SWE-2 Flash). Exclude Fusion pairings, Ultrafast
+// (*-lightning) variants, legacy SWE-1.x, Adaptive, and paid third-party models.
+const DEVIN_FREE_SWE2_MODEL = /^swe-2(?:-\d+|-flash)?(?:-(?:low|medium|high|xhigh|max))?$/i;
+
+export function isDevinFreeModel(id: string): boolean {
+  return DEVIN_FREE_SWE2_MODEL.test(id.trim());
+}
+
+export function devinMcpToolName(call: AcpToolCall): string | undefined {
+  const meta = (call as { _meta?: unknown })._meta;
+  if (!meta || typeof meta !== 'object') return undefined;
+  const m = meta as Record<string, unknown>;
+  for (const key of ['cognition.ai/permissionRule', 'cognition.ai/toolName', 'cognition.ai/inferenceToolName']) {
+    const raw = m[key];
+    if (typeof raw === 'string' && raw.startsWith('mcp__')) {
+      const rest = raw.slice('mcp__'.length);
+      const sep = rest.indexOf('__');
+      if (sep > 0 && sep + 2 < rest.length) return rest;
+    }
+  }
+  return undefined;
+}
+
+const DEVIN_CONFIG_DIR_PREFIX = 'threadbear-devin-config-';
+let ownDevinConfigFile: string | undefined;
+
+// Runner-owned Devin config passed via --config so Devin never silently imports
+// third-party hooks or MCP servers (.claude, .cursor, .mcp.json, opencode.json,
+// .zed, .windsurf, .codex, .kiro, Devin Cloud) while keeping plain AGENTS.md
+// rules enabled. Sweeps stale dead-PID dirs, mirroring OpenCode's configDir().
+export function devinConfigFile(): string {
+  if (ownDevinConfigFile && fs.existsSync(ownDevinConfigFile)) return ownDevinConfigFile;
+  const tmp = os.tmpdir();
+  try {
+    for (const name of fs.readdirSync(tmp)) {
+      if (!name.startsWith(DEVIN_CONFIG_DIR_PREFIX)) continue;
+      const pid = Number(/^(\d+)-/.exec(name.slice(DEVIN_CONFIG_DIR_PREFIX.length))?.[1]);
+      if (pid && pidAlive(pid)) continue;
+      const dir = path.join(tmp, name);
+      try {
+        if (!pid && Date.now() - fs.lstatSync(dir).mtimeMs < 24 * 60 * 60_000) continue;
+        if (fs.lstatSync(dir).isDirectory()) fs.rmSync(dir, { recursive: true, force: true });
+      } catch {
+        // Gone already, or not ours to remove.
+      }
+    }
+  } catch {
+    // An unreadable temp folder only means nothing is swept.
+  }
+  const dir = fs.mkdtempSync(path.join(tmp, `${DEVIN_CONFIG_DIR_PREFIX}${process.pid}-`));
+  const file = path.join(dir, 'config.json');
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      read_config_from: {
+        agents_standard: true,
+        cursor: false,
+        windsurf: false,
+        claude: false,
+        copilot: false,
+        codex: false,
+        kiro: false,
+        opencode: false,
+        zed: false,
+        cloud: false,
+      },
+    }),
+    { mode: 0o600 },
+  );
+  ownDevinConfigFile = file;
+  return file;
+}
+
+// The first .devin entry from `cwd` up to (not including) `home`: project-level
+// .devin config outranks user --config and can load hooks or MCP servers.
+export function folderDevinConfig(cwd: string, home = os.homedir()): string | undefined {
+  const top = path.resolve(home);
+  for (let dir = path.resolve(cwd); ; dir = path.dirname(dir)) {
+    if (dir === top) return undefined;
+    const p = path.join(dir, '.devin');
+    try {
+      const st = fs.lstatSync(p);
+      if (!st.isDirectory() || fs.readdirSync(p).length > 0) return p;
+    } catch {
+      // None here.
+    }
+    if (path.dirname(dir) === dir) return undefined;
+  }
+}
 
 export const ACP_PROVIDERS = Object.keys(ACP_AGENTS) as AcpProvider[];
 

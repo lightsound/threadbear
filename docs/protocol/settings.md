@@ -8,16 +8,17 @@ Agents that speak the [Agent Client Protocol](https://agentclientprotocol.com)
 (runner/src/adapters/acp/) run as one process per live thread, over stdio.
 Where one's CLI isn't installed and logged in, no account or pool of its
 appears. `runner.json`'s `cursorPath`,
-`opencodePath`, `grokPath` and `antigravityPath` set a binary by hand; otherwise each is found
-where it installs (Antigravity: `~/.local/bin/agy`, `agy` on the PATH, or an `agy_acp_server.par` on the PATH).
+`opencodePath`, `grokPath`, `antigravityPath` and `devinPath` set a binary by hand; otherwise each is found
+where it installs (Antigravity: `~/.local/bin/agy`, `agy` on the PATH, or an `agy_acp_server.par` on the PATH; Devin: `~/.local/bin/devin` or `devin` on the PATH).
 
 - **One login each**, per machine, ids `opencode-main`, `cursor-main`,
-  `grok-main` (signed in: `~/.grok/auth.json` exists, never opened) and
+  `grok-main` (signed in: `~/.grok/auth.json` exists, never opened),
   `antigravity-main` (signed in: `$GEMINI_HOME/antigravity-acp/acp_token.json`
   for the PAR server, or `$GEMINI_HOME/antigravity-cli/cache/onboarding.json`
   for `agy`, `~/.gemini` by default, exists, never opened; live sign-outs on
   `agy` are caught via `SignInState` when a turn or `agy usage --json` is
-  refused). No
+  refused) and `devin-main` (signed in: `~/.local/share/devin/credentials.toml`,
+  or `$XDG_DATA_HOME/devin/credentials.toml`, exists, never opened). No
   usage readings, so a pool can't move a thread by room.
 - **Which program.** The process must say it's that agent in `initialize`, or
   the thread doesn't start. `agent` is a generic name: a file only counts as

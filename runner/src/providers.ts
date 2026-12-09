@@ -92,6 +92,21 @@ export const PROVIDER_INFO: Record<Provider, ProviderInfo> = {
     smallJobs: false,
     usageReadings: false,
   },
+  // Devin CLI (`devin acp`), filtered to the standard-speed free SWE-2 family
+  // models (SWE-2.1, SWE-2, SWE-2 Flash) included with Devin Pro.
+  devin: {
+    id: 'devin',
+    name: 'Devin',
+    cliName: 'Devin CLI',
+    loginCommand: 'devin auth login',
+    // Its models list their own levels (low..max or medium..max), which narrow
+    // this (AcpSession sets them as the session's thought_level option).
+    effort: 'claude',
+    autoMode: 'asks',
+    rewind: false,
+    smallJobs: false,
+    usageReadings: false,
+  },
 };
 
 // One this build has no row for (a record or another runner's hello from a

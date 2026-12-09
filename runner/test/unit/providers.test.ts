@@ -78,7 +78,7 @@ test('a saved pool of only an agent this runner does not offer is gone', () => {
 test('hello lists each provider this runner offers', () => {
   assert.deepEqual(providersForHello().map((p) => p.id), [...PROVIDERS]);
   const h = makeHarness(undefined, {}, { accounts: new FakeAccounts(withCodex()) });
-  assert.deepEqual(h.runner.hello().providers.map((p) => p.name), ['Claude', 'Codex', 'Cursor', 'OpenCode', 'Grok', 'Gemini']);
+  assert.deepEqual(h.runner.hello().providers.map((p) => p.name), ['Claude', 'Codex', 'Cursor', 'OpenCode', 'Grok', 'Gemini', 'Devin']);
 });
 
 test('what Grok can do', () => {
@@ -101,6 +101,26 @@ test('a Grok thread takes an effort its model lists, and not one it does not', (
   assert.equal(r.effort, undefined);
   assert.equal(r.notes.length, 1);
   assert.equal(h.runner.modelFits(grok, 'claude-opus-5-5'), false);
+});
+
+test('Devin account is discovered only when devin binary and credentials exist', () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-devin-disc-'));
+  const bin = path.join(d, 'devin');
+  fs.writeFileSync(bin, '#!/bin/sh\n', { mode: 0o755 });
+  const baseCfg = {
+    userHome: d,
+    pathEnv: '',
+    claudeMainDir: path.join(d, 'none'),
+    claudeMainJson: path.join(d, 'none.json'),
+    tokenStatsAccountsDir: path.join(d, 'none2'),
+    devinPath: bin,
+    cursorPath: path.join(d, 'no-cursor'),
+  };
+  assert.deepEqual(discoverAccounts(baseCfg).map((a) => a.id), []);
+  const cred = path.join(d, '.local', 'share', 'devin', 'credentials.toml');
+  fs.mkdirSync(path.dirname(cred), { recursive: true });
+  fs.writeFileSync(cred, '');
+  assert.deepEqual(discoverAccounts(baseCfg).map((a) => a.id), ['devin-main']);
 });
 
 test('Gemini and OpenCode threads take efforts their models list, and drop efforts for models without any', () => {

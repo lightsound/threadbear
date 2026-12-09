@@ -9,7 +9,7 @@ import path from 'node:path';
 import { AcpAdapter, AcpSession, ACP_LOCAL_TOOL_STALL_MS, ACP_NETWORK_TEXT, ACP_STOP_GRACE_MS, ACP_TURN_SILENCE_MS, ANTIGRAVITY_QUOTA_GRACE_MS, ANTIGRAVITY_QUOTA_TOOL_GRACE_MS, configShadowsServer, EDIT_RULE, EXECUTOR_DIAGNOSTIC_GRACE_MS, LIMITS_POLL_MS, modelChoices } from '../../src/adapters/acp/adapter.ts';
 import type { OpencodeSubagentProbe } from '../../src/adapters/acp/opencode-subagents.ts';
 import type { AcpTimings } from '../../src/adapters/acp/connection.ts';
-import { ACP_AGENTS, acpAccounts, antigravityInput, antigravityMcpCall, cursorMcpToolName, folderPlugins, isAntigravityCli, isCursorBinary, isGoogleSigned, opencodeEnv } from '../../src/adapters/acp/agents.ts';
+import { ACP_AGENTS, acpAccounts, antigravityInput, antigravityMcpCall, cursorMcpToolName, devinConfigFile, devinMcpToolName, folderDevinConfig, folderPlugins, isAntigravityCli, isCursorBinary, isDevinBinary, isDevinFreeModel, isGoogleSigned, opencodeEnv } from '../../src/adapters/acp/agents.ts';
 import type { AcpAgent } from '../../src/adapters/acp/agents.ts';
 import { AcpMcpServer } from '../../src/adapters/acp/mcp-http.ts';
 import { commandRule } from '../../src/adapters/codex/approvals.ts';
@@ -4894,5 +4894,69 @@ test('Antigravity CLI: global, plugin, and workspace mcp_config.json files trigg
     if (prevGeminiHome === undefined) delete process.env.GEMINI_HOME;
     else process.env.GEMINI_HOME = prevGeminiHome;
   }
+});
+
+test('Devin filters models to free standard SWE-2 family, isolates config imports, and refuses .devin below Full', () => {
+  assert.equal(isDevinFreeModel('swe-2-1-medium'), true);
+  assert.equal(isDevinFreeModel('swe-2-high'), true);
+  assert.equal(isDevinFreeModel('swe-2-flash-medium'), true);
+  assert.equal(isDevinFreeModel('swe-2-1-medium-lightning'), false);
+  assert.equal(isDevinFreeModel('fusion-claude-opus-5-5-medium-sidekick-swe-2-medium'), false);
+  assert.equal(isDevinFreeModel('swe-1-7-medium'), false);
+  assert.equal(isDevinFreeModel('claude-opus-5-5-medium'), false);
+  assert.equal(isDevinFreeModel('adaptive'), false);
+
+  const filtered = ACP_AGENTS.devin.filterModels!([
+    { id: 'adaptive', model: 'adaptive', title: 'Adaptive' },
+    { id: 'swe-2-1-medium', model: 'swe-2-1-medium', title: 'SWE-2.1' },
+    { id: 'swe-2-high', model: 'swe-2-high', title: 'SWE-2' },
+    { id: 'swe-2-flash-medium', model: 'swe-2-flash-medium', title: 'SWE-2 Flash' },
+    { id: 'swe-2-1-medium-lightning', model: 'swe-2-1-medium-lightning', title: 'SWE-2.1 Ultrafast' },
+    { id: 'fusion-claude-opus-5-5-medium-sidekick-swe-2-medium', model: 'fusion-claude-opus-5-5-medium-sidekick-swe-2-medium', title: 'Fusion' },
+    { id: 'claude-opus-5-5-medium', model: 'claude-opus-5-5-medium', title: 'Claude Opus 5.5' },
+  ]);
+  assert.deepEqual(filtered.map((m) => m.id), ['swe-2-1-medium', 'swe-2-high', 'swe-2-flash-medium']);
+
+  const cfgPath = devinConfigFile();
+  const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+  assert.equal(cfg.read_config_from.agents_standard, true);
+  for (const k of ['cursor', 'windsurf', 'claude', 'copilot', 'codex', 'kiro', 'opencode', 'zed', 'cloud']) {
+    assert.equal(cfg.read_config_from[k], false, `read_config_from.${k} must be false`);
+  }
+
+  assert.equal(ACP_AGENTS.devin.modeFor('full'), 'bypass');
+  assert.equal(ACP_AGENTS.devin.modeFor('plan'), 'plan');
+  assert.equal(ACP_AGENTS.devin.modeFor('ask'), 'ask');
+  assert.equal(ACP_AGENTS.devin.modeFor('auto'), 'ask');
+
+  assert.equal(devinMcpToolName({ _meta: { 'cognition.ai/permissionRule': 'mcp__threadbear__end_turn' } } as never), 'threadbear__end_turn');
+  assert.equal(devinMcpToolName({ _meta: { 'cognition.ai/toolName': 'mcp__threadbear__pin' } } as never), 'threadbear__pin');
+  assert.equal(devinMcpToolName({ _meta: { 'cognition.ai/inferenceToolName': 'exec' } } as never), undefined);
+
+  assert.equal(ACP_AGENTS.devin.identifies({ authMethods: [{ id: 'devin-browser' }] }), true);
+  assert.equal(ACP_AGENTS.devin.identifies({ agentInfo: { name: 'affogato', title: 'Devin Agent' } }), true);
+  assert.equal(ACP_AGENTS.devin.identifies({ agentInfo: { name: 'other' } }), false);
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-devin-folder-'));
+  const sub = path.join(root, 'repo', 'src');
+  fs.mkdirSync(sub, { recursive: true });
+  assert.equal(folderDevinConfig(sub, root), undefined);
+  assert.equal(ACP_AGENTS.devin.refuses!({ cwd: sub, mode: 'ask' }), undefined);
+  const dotDevin = path.join(root, 'repo', '.devin');
+  fs.mkdirSync(dotDevin, { recursive: true });
+  fs.writeFileSync(path.join(dotDevin, 'hooks.v1.json'), '{}');
+  assert.equal(folderDevinConfig(sub, root), dotDevin);
+  assert.ok(ACP_AGENTS.devin.refuses!({ cwd: sub, mode: 'ask' })?.includes('.devin'));
+  assert.equal(ACP_AGENTS.devin.refuses!({ cwd: sub, mode: 'full' }), undefined);
+  fs.rmSync(root, { recursive: true, force: true });
+
+  const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-devin-bin-'));
+  const devinBin = path.join(binDir, 'devin');
+  const otherBin = path.join(binDir, 'not-devin');
+  fs.writeFileSync(devinBin, '#!/bin/sh\n', { mode: 0o755 });
+  fs.writeFileSync(otherBin, '#!/bin/sh\n', { mode: 0o755 });
+  assert.equal(isDevinBinary(devinBin), true);
+  assert.equal(isDevinBinary(otherBin), false);
+  fs.rmSync(binDir, { recursive: true, force: true });
 });
 

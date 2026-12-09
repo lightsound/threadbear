@@ -245,7 +245,7 @@ export type InitializeResult = {
     promptCapabilities?: { image?: boolean; embeddedContext?: boolean };
     sessionCapabilities?: { resume?: unknown; close?: unknown };
   };
-  agentInfo?: { name?: string; version?: string } | null;
+  agentInfo?: { name?: string; title?: string; version?: string } | null;
   authMethods?: { id?: string; name?: string }[];
   // Grok says who it is here: grokShell, and agentVersion for want of agentInfo.
   _meta?: { grokShell?: unknown; agentVersion?: unknown } | null;

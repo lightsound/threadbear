@@ -386,7 +386,8 @@ export class AcpAdapter implements AgentAdapter {
           const plan = agyPlan(r);
           if (plan) this.lastPlan = plan;
         }
-        const choices = modelChoices(r?.configOptions, r?.models);
+        const rawChoices = modelChoices(r?.configOptions, r?.models);
+        const choices = this.deps.agent.filterModels ? this.deps.agent.filterModels(rawChoices) : rawChoices;
         if (!r?.sessionId || !choices.length || choices.some((c) => c.effortLevels?.length)) return choices;
         if (providerInfo(this.provider).effort === 'none') return choices;
         const modelOpt = r.configOptions?.find((o) => o.category === 'model');
@@ -1076,9 +1077,9 @@ export class AcpSession implements AgentSession {
   }
 
   private effectiveMode(): PermissionMode {
-    // Cursor's agent mode runs edits without asking, so a Cursor coordinator
-    // stays in ask (read-only) mode even when the thread is in Full access.
-    if (this.opts.coordinator?.role === 'coordinator' && this.deps.agent.provider === 'cursor') return 'ask';
+    // Cursor's agent mode and Devin's bypass mode run edits without asking, so a
+    // coordinator stays in ask (read-only) mode even when the thread is in Full access.
+    if (this.opts.coordinator?.role === 'coordinator' && (this.deps.agent.provider === 'cursor' || this.deps.agent.provider === 'devin')) return 'ask';
     return this.mode;
   }
 
@@ -1696,9 +1697,10 @@ export class AcpSession implements AgentSession {
     const raw = isPlainObject(u.rawInput) ? u.rawInput : undefined;
     const grokId = this.deps.agent.provider === 'grok' && typeof raw?.tool_name === 'string' && raw.tool_name.trim() ? raw.tool_name : undefined;
     const cursorId = this.deps.agent.provider === 'cursor' ? this.deps.agent.mcpToolName?.(u as AcpToolCall) : undefined;
+    const devinId = this.deps.agent.provider === 'devin' ? this.deps.agent.mcpToolName?.(u as AcpToolCall) : undefined;
     const agyMcp = this.deps.agent.provider === 'antigravity' ? antigravityMcpCall(u) : undefined;
     const agyId = agyMcp ? `${agyMcp.server}__${agyMcp.tool}` : undefined;
-    const id = mcpIdOf(u) ?? grokId ?? cursorId ?? agyId;
+    const id = mcpIdOf(u) ?? grokId ?? cursorId ?? devinId ?? agyId;
     if (id) f.ids.add(id);
     if (this.opts.coordinator) {
       // Grok's input names the actual tool. Retain it even if the same
@@ -3520,10 +3522,15 @@ function mcpIdOf(u: Record<string, unknown>): string | undefined {
   return m && typeof m.server === 'string' && typeof m.tool === 'string' && m.server.trim() && m.tool.trim() ? `${m.server}__${m.tool}` : undefined;
 }
 
-// Whether a tool call's frame says it's an MCP server's (Antigravity's _meta).
+// Whether a tool call's frame says it's an MCP server's (Antigravity's or Devin's _meta).
 function isMcpFrame(u: unknown): boolean {
   if (!isPlainObject(u) || !isPlainObject(u._meta)) return false;
-  return u._meta.is_mcp_tool_call === true || isPlainObject(u._meta.mcp);
+  return (
+    u._meta.is_mcp_tool_call === true ||
+    isPlainObject(u._meta.mcp) ||
+    u._meta['cognition.ai/eventType'] === 'mcp_tool_call' ||
+    (typeof u._meta['cognition.ai/permissionRule'] === 'string' && u._meta['cognition.ai/permissionRule'].startsWith('mcp__'))
+  );
 }
 
 // A folder a session of an agent with ownSessionFolder opens in, named for
