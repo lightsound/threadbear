@@ -8,9 +8,13 @@ import path from 'node:path';
 import { tmpDir } from '../helpers/tmp.ts';
 
 const SCRIPT = path.join(import.meta.dirname, '..', '..', '..', 'scripts', 'limit-step.mjs');
+// Skip /usr/bin/sample in unit tests: under heavy Mac load, CoreSymbolication
+// can stall sample past the test timeout even though none of these assertions
+// read sample frames (whereStuck still uses SIGKILL on timeout in real runs).
+const TEST_ENV = { ...process.env, THREADBEAR_LIMIT_STEP_SAMPLE: 'off' };
 
 function run(script: string, limits = ['--silence', '1', '--total', '60']) {
-  return spawnSync(process.execPath, [SCRIPT, ...limits, '--', 'bash', '-c', script], { encoding: 'utf8', timeout: 60_000 });
+  return spawnSync(process.execPath, [SCRIPT, ...limits, '--', 'bash', '-c', script], { encoding: 'utf8', timeout: 60_000, env: TEST_ENV });
 }
 
 function alive(pid: number) {
@@ -94,7 +98,7 @@ test('a late stop check still sends SIGKILL before its final deadline', async (t
     }
   });
   const r = spawnSync(process.execPath, ['--import', clock, SCRIPT, '--silence', '1', '--total', '60', '--', 'bash', '-c', `(trap '' TERM; exec sleep 60) & echo $! >"${pidFile}"; wait`], {
-    encoding: 'utf8', timeout: 60_000, env: { ...process.env, PATH: `${dir}:${process.env.PATH}` },
+    encoding: 'utf8', timeout: 60_000, env: { ...TEST_ENV, PATH: `${dir}:${process.env.PATH}` },
   });
   assert.ifError(r.error);
   assert.equal(r.status, 124);
