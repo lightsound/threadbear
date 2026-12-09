@@ -5133,6 +5133,19 @@ test('Devin: AcpSession enforces live free models at boot and before every turn,
   assert.doesNotMatch(failedList.exitError()?.message ?? '', /No free Devin models/);
   assert.equal(failedList.log().filter((l) => 'prompt' in l).length, 0);
 
+  const bootAuthFail = rig({
+    mode: 'ask',
+    agent: ACP_AGENTS.devin,
+    env: { FAKE_ACP_NAME: 'Devin', FAKE_DEVIN_MODELS_FAIL: '1', FAKE_DEVIN_MODELS_STDERR: 'Error: Not logged in. Run `devin auth login` to authenticate.' },
+  });
+  const sBootAuth = bootAuthFail.start();
+  sBootAuth.send({ id: 'ba1', text: 'hello', images: [] });
+  await bootAuthFail.exited();
+  assert.equal((bootAuthFail.exitError() as { errorKind?: unknown } | null)?.errorKind, 'auth');
+  assert.match(bootAuthFail.exitError()?.message ?? '', /devin auth login/);
+  assert.doesNotMatch(bootAuthFail.exitError()?.message ?? '', /No free Devin models/);
+  assert.equal(bootAuthFail.log().filter((l) => 'prompt' in l).length, 0);
+
   const stuckModel = rig({ mode: 'ask', agent: ACP_AGENTS.devin, env: { FAKE_ACP_NAME: 'Devin', FAKE_ACP_IGNORE_MODEL: '1' } });
   const sStuck = stuckModel.start();
   sStuck.send({ id: 's1', text: 'hello', images: [] });
