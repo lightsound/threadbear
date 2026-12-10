@@ -1022,20 +1022,23 @@ export const ACP_AGENTS: Record<AcpProvider, AcpAgent> = {
       if (mode !== 'full') {
         const dotDevin = folderDevinConfig(cwd);
         if (dotDevin) {
-          return `This folder has Devin project config (${dotDevin}), which can load hooks or MCP servers before anything can ask you. Use Full access, or remove .devin, then send this again.`;
+          return `This folder has Devin project config (${dotDevin}), which can load hooks or MCP servers before anything can ask you. Use Full access, or remove it, then send this again.`;
         }
       }
       const skillWithModel = devinSkillModelOverride(cwd);
       if (skillWithModel) {
-        return `A Devin skill (${skillWithModel}) sets a frontmatter \`model:\` override, which can bypass free-model enforcement. Remove \`model:\` from that SKILL.md, then send this again.`;
+        return `A Devin skill or custom subagent profile (${skillWithModel}) can override the free model (via frontmatter \`model:\`, \`agent:\`, or \`subagent:\`). Remove that setting, then send this again.`;
       }
       return undefined;
     },
     takesMcpServers: true,
     mcpConfigFiles: (home, cwd) => [
       path.join(home, '.config', 'devin', 'mcp_config.json'),
+      path.join(home, '.config', 'cognition', 'mcp_config.json'),
       path.join(cwd, '.devin', 'mcp_config.json'),
       path.join(cwd, '.devin', 'mcp_config.local.json'),
+      path.join(cwd, '.cognition', 'mcp_config.json'),
+      path.join(cwd, '.cognition', 'mcp_config.local.json'),
     ],
     mcpToolName: devinMcpToolName,
     async filterModels(choices, { binary, env, signal }) {
@@ -1205,31 +1208,45 @@ export function devinConfigFile(): string {
   return file;
 }
 
-// The first .devin entry from `cwd` up to (not including) `home`: project-level
-// .devin config outranks user --config and can load hooks or MCP servers.
+// The first .devin or legacy .cognition entry from `cwd` up to (not including)
+// `home`: project-level config outranks user --config and can load hooks or MCP servers.
 export function folderDevinConfig(cwd: string, home = os.homedir()): string | undefined {
   const top = path.resolve(home);
   for (let dir = path.resolve(cwd); ; dir = path.dirname(dir)) {
     if (dir === top) return undefined;
-    const p = path.join(dir, '.devin');
-    try {
-      const st = fs.lstatSync(p);
-      if (!st.isDirectory() || fs.readdirSync(p).length > 0) return p;
-    } catch {
-      // None here.
+    for (const name of ['.devin', '.cognition']) {
+      const p = path.join(dir, name);
+      try {
+        const st = fs.lstatSync(p);
+        if (!st.isDirectory() || fs.readdirSync(p).length > 0) return p;
+      } catch {
+        // None here.
+      }
     }
     if (path.dirname(dir) === dir) return undefined;
   }
 }
 
-const DEVIN_SKILL_MODEL_LINE = /^\s*model\s*:\s*\S+/i;
+// Matches unquoted or single/double-quoted YAML frontmatter keys: model, agent, subagent.
+const DEVIN_FRONTMATTER_KEY = /^\s*(?:"(model|agent|subagent)"|'(model|agent|subagent)'|(model|agent|subagent))\s*:\s*(.*)$/i;
 
-function skillFileHasModelOverride(filePath: string): boolean {
+function cleanYamlScalar(raw: string): string {
+  const v = raw.trim();
+  if (!v) return '';
+  if (v[0] === '"' || v[0] === "'") {
+    const end = v.indexOf(v[0], 1);
+    return (end > 0 ? v.slice(1, end) : v.slice(1)).trim();
+  }
+  const comment = v.indexOf('#');
+  return (comment >= 0 ? v.slice(0, comment) : v).trim();
+}
+
+function devinFileHasModelOrSubagentOverride(filePath: string, isSkill: boolean): boolean {
   let text: string;
   try {
     text = fs.readFileSync(filePath, 'utf8');
   } catch {
-    // Unreadable SKILL.md fails closed.
+    // Unreadable SKILL.md / agent profile fails closed.
     return true;
   }
   const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
@@ -1237,12 +1254,18 @@ function skillFileHasModelOverride(filePath: string): boolean {
   for (let i = 1; i < lines.length; i++) {
     const trimmed = lines[i]!.trim();
     if (trimmed === '---' || trimmed === '...') break;
-    if (DEVIN_SKILL_MODEL_LINE.test(lines[i]!)) return true;
+    const m = DEVIN_FRONTMATTER_KEY.exec(lines[i]!);
+    if (!m) continue;
+    const key = (m[1] ?? m[2] ?? m[3] ?? '').toLowerCase();
+    const val = cleanYamlScalar(m[4] ?? '').toLowerCase();
+    if (key === 'model' && val && val !== 'null' && val !== '~') return true;
+    if (isSkill && key === 'agent' && val && val !== 'null' && val !== '~') return true;
+    if (isSkill && key === 'subagent' && val && !['false', 'no', '0', 'off', 'null', '~'].includes(val)) return true;
   }
   return false;
 }
 
-function scanSkillsRootForModelOverride(root: string, visited: Set<string>): string | undefined {
+function scanDevinRootForOverrides(root: string, visited: Set<string>, inAgents = false): string | undefined {
   let realRoot: string;
   try {
     const st = fs.statSync(root);
@@ -1260,54 +1283,74 @@ function scanSkillsRootForModelOverride(root: string, visited: Set<string>): str
   } catch {
     return root;
   }
+  const inAgentsDir = inAgents || path.basename(root).toLowerCase() === 'agents';
   for (const entry of entries) {
     if (entry.name === '.git' || entry.name === 'node_modules') continue;
     const full = path.join(root, entry.name);
-    if (entry.isDirectory() || entry.isSymbolicLink()) {
-      let isDir = entry.isDirectory();
-      let isFile = false;
-      if (entry.isSymbolicLink()) {
-        try {
-          const st = fs.statSync(full);
-          isDir = st.isDirectory();
-          isFile = st.isFile();
-        } catch {
-          continue;
-        }
-      }
-      if (isDir) {
-        const hit = scanSkillsRootForModelOverride(full, visited);
-        if (hit) return hit;
+    let isDir = entry.isDirectory();
+    let isFile = entry.isFile();
+    if (entry.isSymbolicLink()) {
+      try {
+        const st = fs.statSync(full);
+        isDir = st.isDirectory();
+        isFile = st.isFile();
+      } catch {
         continue;
       }
-      if (isFile && entry.name.toLowerCase() === 'skill.md' && skillFileHasModelOverride(full)) return full;
-    } else if (entry.isFile() && entry.name.toLowerCase() === 'skill.md') {
-      if (skillFileHasModelOverride(full)) return full;
+    }
+    if (isDir) {
+      const hit = scanDevinRootForOverrides(full, visited, inAgentsDir);
+      if (hit) return hit;
+      continue;
+    }
+    if (isFile) {
+      const low = entry.name.toLowerCase();
+      if (low === 'skill.md' && devinFileHasModelOrSubagentOverride(full, true)) return full;
+      if (inAgentsDir && low.endsWith('.md') && devinFileHasModelOrSubagentOverride(full, false)) return full;
     }
   }
   return undefined;
 }
 
-// Devin's built-in `skill` tool cannot be disabled via config and allows any
-// loaded SKILL.md frontmatter `model:` to override the session's free model.
-// Scan project (.agents/skills, .devin/skills) and global (~/.agents/skills,
-// ~/.config/devin/skills) roots and return the first offending SKILL.md path.
+// Devin's built-in `skill` tool cannot be disabled via config and allows
+// SKILL.md frontmatter (`model:`, `agent:`, `subagent: true`) or custom
+// subagent profiles (`agents/*.md` with `model:`) to override the session's
+// free model—including under legacy `.cognition` and local plugin directories.
 export function devinSkillModelOverride(cwd: string, home = os.homedir(), env: NodeJS.ProcessEnv = process.env): string | undefined {
   const roots: string[] = [];
   const top = path.resolve(home);
   for (let dir = path.resolve(cwd); ; dir = path.dirname(dir)) {
     if (dir === top) break;
-    roots.push(path.join(dir, '.agents', 'skills'));
-    roots.push(path.join(dir, '.devin', 'skills'));
+    roots.push(
+      path.join(dir, '.agents', 'skills'),
+      path.join(dir, '.agents', 'agents'),
+      path.join(dir, '.devin', 'skills'),
+      path.join(dir, '.devin', 'agents'),
+      path.join(dir, '.cognition', 'skills'),
+      path.join(dir, '.cognition', 'agents'),
+    );
     if (path.dirname(dir) === dir) break;
   }
   const xdgConfig = home === os.homedir() ? env.XDG_CONFIG_HOME?.trim() : undefined;
-  roots.push(path.join(top, '.agents', 'skills'));
-  roots.push(xdgConfig ? path.join(xdgConfig, 'devin', 'skills') : path.join(top, '.config', 'devin', 'skills'));
+  const cfgBase = xdgConfig || path.join(top, '.config');
+  const xdgData = home === os.homedir() ? env.XDG_DATA_HOME?.trim() : undefined;
+  const dataBase = xdgData || path.join(top, '.local', 'share');
+  roots.push(
+    path.join(top, '.agents', 'skills'),
+    path.join(top, '.agents', 'agents'),
+    path.join(cfgBase, 'devin', 'skills'),
+    path.join(cfgBase, 'devin', 'agents'),
+    path.join(cfgBase, 'cognition', 'skills'),
+    path.join(cfgBase, 'cognition', 'agents'),
+    path.join(dataBase, 'devin', 'cli', 'plugins'),
+    path.join(dataBase, 'devin', 'cli', 'plugins_cache'),
+    path.join(dataBase, 'cognition', 'cli', 'plugins'),
+    path.join(dataBase, 'cognition', 'cli', 'plugins_cache'),
+  );
 
   const visited = new Set<string>();
   for (const r of roots) {
-    const hit = scanSkillsRootForModelOverride(r, visited);
+    const hit = scanDevinRootForOverrides(r, visited);
     if (hit) return hit;
   }
   return undefined;

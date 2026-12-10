@@ -32,7 +32,7 @@ import { acpCoordinatorTool, archiveReadTool, HELPER_REPORT, isHelperQuestionToo
 import type { Reachable } from '../../net-probe.ts';
 import type { AdapterOutput, AgentAdapter, AgentSession, BackgroundTask, QuestionAnswer, SessionSink, StartSessionOptions, SubagentUpdate, ToolApprovalAnswer, TurnResult, UserInput } from '../types.ts';
 import { SessionNetworkError, SessionNotFoundError, SessionUsageLimitError } from '../types.ts';
-import { antigravityMcpSchemaDir, newConfigScan, readScannedConfig, type AcpAgent, type ConfigScan } from './agents.ts';
+import { antigravityMcpSchemaDir, devinSkillModelOverride, newConfigScan, readScannedConfig, type AcpAgent, type ConfigScan } from './agents.ts';
 import { agyPlan, isAgyAuthError } from './agy-usage.ts';
 import { AcpExitedError, AcpProcess, AcpRpcError, AUTH_REQUIRED, DEFAULT_ACP_TIMINGS, failureNote, genericRpcMessage, isFatalExecutionError, laterFailure, outOfUsage, textFromUpdate, USAGE_LIMIT_REPLY_MAX, usageLimitReply, type AcpTimings, type InitializeResult, type RequestId } from './connection.ts';
 import { AcpMcpServer } from './mcp-http.ts';
@@ -1139,6 +1139,12 @@ export class AcpSession implements AgentSession {
   ): Promise<void> {
     const filter = this.deps.agent.filterModels;
     if (!filter) return;
+    if (this.deps.agent.provider === 'devin') {
+      const override = devinSkillModelOverride(this.opts.cwd);
+      if (override) {
+        throw new Error(`A Devin skill or custom subagent profile (${override}) can override the free model, so this turn was not started.`);
+      }
+    }
     const raw = modelChoices(this.configOptions);
     let allowed: ModelChoice[];
     try {

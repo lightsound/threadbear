@@ -729,8 +729,10 @@ output cannot renew image work. Rejected oversized output imports no images.
   for Devin threads, runs `devin --config <temp config.json> models list --format json --process-model in-process`
   to check which non-Fusion, non-Ultrafast SWE-2 models currently carry
   `cost_tier: "Free"` (failing closed if none are free, if a requested model
-  becomes paid, or if a loaded `SKILL.md` declares a frontmatter `model:`
-  override, and resetting non-standard Ultrafast speed back to `standard`),
+  becomes paid, or if a loaded skill or custom subagent profile under
+  `.agents`, `.devin`, legacy `.cognition`, or local plugin directories
+  declares a frontmatter `model:`, `agent:`, or `subagent:` override, and
+  resetting non-standard Ultrafast speed back to `standard`),
   clears `DEVIN_REFUSAL_FALLBACK`, and keeps a runner-owned config
   file under your temp folder (`threadbear-devin-config-*`) disabling auto-update
   (`auto_update: false`), subagents
