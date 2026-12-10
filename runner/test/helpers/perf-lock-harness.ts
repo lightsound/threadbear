@@ -23,13 +23,33 @@ export const TEST_ALIVE = `kill(0, ${process.pid})`;
 export const GRACEFUL = { THREADBEAR_STOP_GRACE_SECS: '5' };
 // By the clock, with the suite's patience, not 500 polls (about 20 s): at a
 // load of 100 a perl child took longer than that to start (a fork, 15 Nov).
-export async function until(check: () => boolean, message: string) {
+export async function until(check: () => boolean, message: string | (() => string)) {
   const end = Date.now() + PATIENCE_MS;
   while (Date.now() < end) {
     if (check()) return;
     await pause(40);
   }
-  if (!check()) assert.fail(message);
+  if (!check()) assert.fail(typeof message === 'function' ? message() : message);
+}
+// A pid file can exist empty between a shell's open(O_CREAT) and write();
+// Number('') is 0, and process.kill(0, ...) signals our own process group.
+export function readPid(file: string): number {
+  try {
+    const pid = Number(fs.readFileSync(file, 'utf8').trim());
+    return Number.isInteger(pid) && pid > 1 ? pid : 0;
+  } catch {
+    return 0;
+  }
+}
+// After cleanup stops a process, init/launchd may not have reaped its zombie
+// yet under load (where process.kill(pid, 0) still succeeds), or the pid may
+// already have been reused when firstBorn is given.
+export function assertStopped(pid: number, firstBorn?: string, message = `process ${pid} survived unlock`) {
+  assert.ok(pid > 1, `invalid pid ${pid}`);
+  const state = spawnSync('/bin/ps', ['-p', String(pid), '-o', 'stat='], { encoding: 'utf8' }).stdout.trim();
+  if (!state || state.startsWith('Z')) return;
+  if (firstBorn && born(String(pid)) !== firstBorn) return;
+  assert.fail(`${message}: ${state}`);
 }
 // A process's exit within the suite's patience, failing rather than hanging.
 export async function within<T>(done: Promise<T>, message: string): Promise<T> {

@@ -6,7 +6,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
-import { helper, pause, until, host } from '../helpers/perf-lock-harness.ts';
+import { helper, pause, until, host, born, readPid, assertStopped } from '../helpers/perf-lock-harness.ts';
 import { test, type TestContext } from 'node:test';
 
 test('queued remote copies and targets stay marked in use before the host locks are acquired', async (t) => {
@@ -50,8 +50,8 @@ test('a successful shell command cannot leave background work holding the host a
   const pidfile = path.join(h.home, 'background.pid');
   const run = h.run(['sh', '-c', 'sleep 60 & echo $! > "$1"', 'sh', pidfile]);
   assert.equal(await run.done, 0, run.output);
-  const pid = Number(fs.readFileSync(pidfile, 'utf8'));
-  assert.throws(() => process.kill(pid, 0));
+  const pid = readPid(pidfile);
+  assertStopped(pid, undefined, 'background work survived unlock');
 });
 
 test('a Desk client finishing early cannot release locks while its GUI workload lives', async (t) => {
@@ -59,15 +59,16 @@ test('a Desk client finishing early cannot release locks while its GUI workload 
   const bin = path.join(h.home, '.local/bin');
   const appPid = path.join(h.home, 'app.pid');
   fs.mkdirSync(bin, { recursive: true });
-  fs.writeFileSync(path.join(bin, 'desk'), '#!/bin/bash\nbash -c "$1" >"$HOME/desk.log" 2>&1 </dev/null &\nfor i in {1..100}; do [ ! -f "$HOME/app.pid" ] || exit 0; sleep .02; done\nexit 1\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, 'desk'), '#!/bin/bash\nbash -c "$1" >"$HOME/desk.log" 2>&1 </dev/null &\nchild=$!\nwhile [ ! -s "$HOME/app.pid" ] && kill -0 "$child" 2>/dev/null; do sleep .05; done\n[ -s "$HOME/app.pid" ]\n', { mode: 0o755 });
   const first = h.run(['sh', '-c', 'trap "" TERM; echo $$ > "$1"; while :; do sleep 1; done', 'sh', appPid], {}, path.join(h.home, 'desk.pid'));
-  await until(() => fs.existsSync(appPid), 'GUI workload did not start');
-  const pid = Number(fs.readFileSync(appPid, 'utf8'));
+  await until(() => readPid(appPid) > 1, 'GUI workload did not start');
+  const pid = readPid(appPid);
+  const firstBorn = born(String(pid));
   const next = h.run(['true']);
   await until(() => next.output.includes('Waiting'), 'early Desk client exit released the turn');
   assert.equal(await first.done, 0, first.output);
   assert.equal(await next.done, 0, next.output);
-  assert.throws(() => process.kill(pid, 0));
+  assertStopped(pid, firstBorn, 'GUI workload survived unlock');
 });
 
 // 18 Nov: perl --child sat under Desk Runner for 41 minutes, never reaching
@@ -89,13 +90,17 @@ test('a Desk run held up before its command still stops when the ssh goes', asyn
   fs.writeFileSync(path.join(stall, 'perl'), `#!/bin/bash\nif [ "\${2:-}" = --child ]; then echo $$ >"$HOME/stalled.pid"; exec sleep 600; fi\nexec /usr/bin/perl "$@"\n`, { mode: 0o755 });
   const pidfile = path.join(h.home, 'desk.pid');
   const run = h.run(['sh', '-c', 'echo never', 'sh'], {}, pidfile);
-  await until(() => fs.existsSync(stalled), 'the desk line did not start');
-  const pid = Number(fs.readFileSync(stalled, 'utf8'));
-  t.after(() => { try { process.kill(pid, 'SIGKILL'); } catch {} });
+  await until(() => readPid(stalled) > 1, 'the desk line did not start');
+  const pid = readPid(stalled);
+  const firstBorn = born(String(pid));
+  t.after(() => { if (pid > 1 && (!firstBorn || born(String(pid)) === firstBorn)) { try { process.kill(pid, 'SIGKILL'); } catch {} } });
   assert.equal(fs.readFileSync(pidfile, 'utf8').trim(), String(pid));
   run.stdin!.end();
   await run.done;
-  await until(() => { try { process.kill(pid, 0); return false; } catch { return true; } }, 'the held-up desk run outlived its ssh');
+  await until(() => {
+    const state = spawnSync('/bin/ps', ['-p', String(pid), '-o', 'stat='], { encoding: 'utf8' }).stdout.trim();
+    return !state || state.startsWith('Z') || (Boolean(firstBorn) && born(String(pid)) !== firstBorn);
+  }, 'the held-up desk run outlived its ssh');
   assert.doesNotMatch(run.output, /never/);
 });
 
@@ -148,7 +153,7 @@ function builds(t: TestContext, atOnce?: number) {
   }
   const shim = path.join(h.home, 'build.pl');
   fs.writeFileSync(shim, `exec 'perl', ${JSON.stringify(helper)}, '--build', @ARGV;`);
-  const until = (name: string) => ['sh', '-c', `echo ${name} started; while [ ! -e "$HOME/end-${name}" ]; do sleep 0.05; done; echo ${name} ended`];
+  const until = (name: string) => ['sh', '-c', `echo ${name} started; while [ ! -e "$HOME/end-${name}" ]; do sleep 0.2; done; echo ${name} ended`];
   const end = (name: string) => fs.writeFileSync(path.join(h.home, `end-${name}`), '');
   const build = (name: string) => h.run(until(name), {}, undefined, false, shim);
   const alone = (name: string) => h.run(until(name));
@@ -158,14 +163,14 @@ function builds(t: TestContext, atOnce?: number) {
 test('two builds share a host that allows two at once, and a third waits for a lane', async (t) => {
   const { build, end } = builds(t, 2);
   const a = build('a');
-  await until(() => a.output.includes('a started'), 'a did not start');
+  await until(() => a.output.includes('a started'), () => `a did not start: ${JSON.stringify(a.output)}`);
   const b = build('b');
-  await until(() => b.output.includes('b started'), 'b did not start beside a');
+  await until(() => b.output.includes('b started'), () => `b did not start beside a (a=${JSON.stringify(a.output)}, b=${JSON.stringify(b.output)})`);
   const c = build('c');
-  await until(() => c.output.includes('Waiting for one of the 2 builds'), 'c did not wait for a lane');
+  await until(() => c.output.includes('Waiting for one of the 2 builds'), () => `c did not wait for a lane: ${JSON.stringify(c.output)}`);
   assert.doesNotMatch(c.output, /c started/);
   end('a');
-  await until(() => c.output.includes('c started'), 'c did not start when a lane came free');
+  await until(() => c.output.includes('c started'), () => `c did not start when a lane came free: ${JSON.stringify(c.output)}`);
   end('b'); end('c');
   for (const r of [a, b, c]) assert.equal(await r.done, 0, r.output);
 });
@@ -319,7 +324,7 @@ test("the app's update build goes ahead of builds waiting before it, and doesn't
   await until(() => a.output.includes('a started'), 'a did not start');
   const b = build('b');
   await until(() => b.output.includes('Waiting for'), 'b did not wait behind a');
-  const until2 = (name: string) => ['sh', '-c', `echo ${name} started; while [ ! -e "$HOME/end-${name}" ]; do sleep 0.05; done; echo ${name} ended`];
+  const until2 = (name: string) => ['sh', '-c', `echo ${name} started; while [ ! -e "$HOME/end-${name}" ]; do sleep 0.2; done; echo ${name} ended`];
   const u = h.run(until2('u'), first, undefined, false, shim);
   const marks = () => { try { return fs.readdirSync(path.join(h.home, '.cache/threadbear-check/first')); } catch { return []; } };
   await until(() => marks().length === 1, 'the update build left no mark');

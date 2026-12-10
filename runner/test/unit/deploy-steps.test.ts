@@ -114,6 +114,27 @@ test('unitTests: a rerun of many failed files still gets a log file it can open'
   assert.ok(said.some((s) => /^Flaky: /.test(s)), said.join('\n'));
 });
 
+test('failedTestFiles: maps helper-registered tests from their stack trace and never drops unmapped ones', () => {
+  const helperOutput = [
+    'test at test/unit/perf-lock-queue.test.ts:57:1',
+    '✖ one failure',
+    'test at test/helpers/platform.ts:95:12',
+    '✖ remote.sh test',
+    '    at TestContext.<anonymous> (file:///Users/x/runner/test/unit/remote-cache.test.ts:477:10)',
+  ].join('\n');
+  assert.deepEqual(steps.failedTestFiles(helperOutput), [
+    'test/unit/perf-lock-queue.test.ts',
+    'test/unit/remote-cache.test.ts',
+  ]);
+  const unmapped = [
+    'test at test/unit/perf-lock-queue.test.ts:57:1',
+    '✖ one failure',
+    'test at test/helpers/platform.ts:95:12',
+    '✖ timed out without a test file frame',
+  ].join('\n');
+  assert.deepEqual(steps.failedTestFiles(unmapped), []);
+});
+
 // 90 s was too short with the Mac at a load of 94 on 18 cores (6 Nov): the
 // release was fine and started in 7 s once it eased. The wait goes on while
 // the Mac is that busy, up to a cap, and gives up at 90 s otherwise.
