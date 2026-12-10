@@ -848,16 +848,26 @@ export const ACP_AGENTS: Record<AcpProvider, AcpAgent> = {
     },
     args: () => ['--config', devinConfigFile(), 'acp', '--process-model', 'in-process'],
     updateArgs: ['update'],
-    env: () => ({}),
+    // Clear DEVIN_REFUSAL_FALLBACK so a provider refusal cannot silently retry on a paid model.
+    env: () => ({ DEVIN_REFUSAL_FALLBACK: '' }),
     identifies: (init) => Boolean(init.authMethods?.some((m) => m.id === 'devin-browser')) || init.agentInfo?.name === 'affogato' || /devin/i.test(init.agentInfo?.title ?? ''),
     // Devin's ACP modes are accept-edits, smart, ask, plan and bypass (no
     // ask-on-every-edit mode). Keep Ask/Auto/Plan read-only and use bypass only
     // in Full access, mirroring Cursor.
     modeFor: (mode) => (mode === 'full' ? 'bypass' : mode === 'plan' ? 'plan' : 'ask'),
-    refuses: ({ cwd, mode }) =>
-      mode !== 'full' && folderDevinConfig(cwd)
-        ? `This folder has Devin project config (${folderDevinConfig(cwd)}), which can load hooks or MCP servers before anything can ask you. Use Full access, or remove .devin, then send this again.`
-        : undefined,
+    refuses({ cwd, mode }) {
+      if (mode !== 'full') {
+        const dotDevin = folderDevinConfig(cwd);
+        if (dotDevin) {
+          return `This folder has Devin project config (${dotDevin}), which can load hooks or MCP servers before anything can ask you. Use Full access, or remove .devin, then send this again.`;
+        }
+      }
+      const skillWithModel = devinSkillModelOverride(cwd);
+      if (skillWithModel) {
+        return `A Devin skill (${skillWithModel}) sets a frontmatter \`model:\` override, which can bypass free-model enforcement. Remove \`model:\` from that SKILL.md, then send this again.`;
+      }
+      return undefined;
+    },
     takesMcpServers: true,
     mcpConfigFiles: (home, cwd) => [
       path.join(home, '.config', 'devin', 'mcp_config.json'),
@@ -887,25 +897,42 @@ function devinDataDir(home: string, env: NodeJS.ProcessEnv = process.env): strin
   return xdg ? path.join(xdg, 'devin') : path.join(home, '.local', 'share', 'devin');
 }
 
-const DEVIN_MODEL_LINE = /^\s{2}([a-z0-9][a-z0-9._-]*)\s+(.+?)\s+\[([^\]]+)\]\s*$/i;
 const DEVIN_AUTH_TEXT = /\b(?:not logged in(?:to)?|sign in required|unauthenticated|authentication required|auth(?:entication)? failed|please log in|devin auth login)\b/i;
 
-// Parses `devin models list` stdout and returns non-Fusion, non-Ultrafast model
-// UIDs that carry a standalone `Free` pricing tag (never `Sidekick: Free` or
-// `$...` metered rates).
-export function parseDevinFreeModelIds(stdout: string): Set<string> {
-  const ids = new Set<string>();
-  for (const line of stdout.split(/\r?\n/)) {
-    const m = DEVIN_MODEL_LINE.exec(line);
-    if (!m) continue;
-    const id = m[1]!;
-    const meta = m[3]!;
-    if (/^fusion-/i.test(id) || /-lightning$/i.test(id)) continue;
-    if (meta.includes('$')) continue;
-    const parts = meta.split(',').map((p) => p.trim());
-    if (parts.some((p) => /^free$/i.test(p))) ids.add(id);
+// Parses `devin models list --format json` stdout and returns non-Fusion,
+// non-Ultrafast SWE-2 family model UIDs with `cost_tier === "Free"` and no `$`
+// cost_summary. Returns undefined when JSON structure is invalid.
+export function parseDevinFreeModelsJson(stdout: string): { free: Set<string>; totalVariants: number } | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    return undefined;
   }
-  return ids;
+  const families = parsed && typeof parsed === 'object' ? (parsed as { families?: unknown }).families : undefined;
+  if (!Array.isArray(families) || !families.length) return undefined;
+  const free = new Set<string>();
+  let totalVariants = 0;
+  for (const fam of families) {
+    if (!fam || typeof fam !== 'object') continue;
+    const famUid = typeof (fam as { family_uid?: unknown }).family_uid === 'string' ? (fam as { family_uid: string }).family_uid.toLowerCase() : '';
+    const variants = (fam as { variants?: unknown }).variants;
+    if (!Array.isArray(variants)) continue;
+    for (const v of variants) {
+      if (!v || typeof v !== 'object') continue;
+      const rec = v as Record<string, unknown>;
+      const id = typeof rec.model_uid === 'string' ? rec.model_uid.trim() : '';
+      if (!id) continue;
+      totalVariants++;
+      const low = id.toLowerCase();
+      if (!famUid.startsWith('swe-2') && !low.startsWith('swe-2')) continue;
+      if (low.startsWith('fusion-') || low.endsWith('-lightning')) continue;
+      const costTier = typeof rec.cost_tier === 'string' ? rec.cost_tier.trim().toLowerCase() : '';
+      const costSummary = typeof rec.cost_summary === 'string' ? rec.cost_summary : '';
+      if (costTier === 'free' && !costSummary.includes('$')) free.add(id);
+    }
+  }
+  return totalVariants > 0 ? { free, totalVariants } : undefined;
 }
 
 const DEVIN_MODELS_LIST_TIMEOUT_MS = 15_000;
@@ -918,7 +945,7 @@ function devinFreeModelIds(binary: string, env: NodeJS.ProcessEnv, signal?: Abor
     }
     execFile(
       binary,
-      ['--config', devinConfigFile(), 'models', 'list', '--process-model', 'in-process'],
+      ['--config', devinConfigFile(), 'models', 'list', '--format', 'json', '--process-model', 'in-process'],
       { env: procEnv, timeout: DEVIN_MODELS_LIST_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024, encoding: 'utf8', signal },
       (err, stdout, stderr) => {
         const out = typeof stdout === 'string' ? stdout : '';
@@ -930,15 +957,15 @@ function devinFreeModelIds(binary: string, env: NodeJS.ProcessEnv, signal?: Abor
           }
           return reject(new Error(`Couldn't check free Devin models (${detail}).`, { cause: err }));
         }
-        const hasModelLines = out.split(/\r?\n/).some((line) => DEVIN_MODEL_LINE.test(line));
-        if (!hasModelLines) {
+        const parsed = parseDevinFreeModelsJson(out);
+        if (!parsed) {
           const detail = out.trim() || errOut.trim() || 'empty output';
           if (DEVIN_AUTH_TEXT.test(`${errOut}\n${out}`)) {
             return reject(Object.assign(new Error(`Devin needs a sign-in. Run \`devin auth login\` in a terminal, then send this again (${detail}).`), { errorKind: 'auth' }));
           }
           return reject(new Error(`Couldn't read Devin's model list (${detail}).`));
         }
-        resolve(parseDevinFreeModelIds(out));
+        resolve(parsed.free);
       },
     );
   });
@@ -990,8 +1017,10 @@ export function devinConfigFile(): string {
   fs.writeFileSync(
     file,
     JSON.stringify({
-      // Disable subagents so built-in or workspace custom subagent profiles
-      // (e.g. .agents/agents/*.md) cannot bypass free-model enforcement.
+      // Disable background auto-update so CLI version stays pinned between
+      // free-model checks and turns, and disable subagents so built-in or
+      // workspace custom subagent profiles cannot bypass free-model enforcement.
+      auto_update: false,
       subagents_enabled: false,
       disabled_tools: ['run_subagent', 'read_subagent'],
       read_config_from: {
@@ -1028,6 +1057,97 @@ export function folderDevinConfig(cwd: string, home = os.homedir()): string | un
     }
     if (path.dirname(dir) === dir) return undefined;
   }
+}
+
+const DEVIN_SKILL_MODEL_LINE = /^\s*model\s*:\s*\S+/i;
+
+function skillFileHasModelOverride(filePath: string): boolean {
+  let text: string;
+  try {
+    text = fs.readFileSync(filePath, 'utf8');
+  } catch {
+    // Unreadable SKILL.md fails closed.
+    return true;
+  }
+  const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
+  if (!lines.length || lines[0]!.trim() !== '---') return false;
+  for (let i = 1; i < lines.length; i++) {
+    const trimmed = lines[i]!.trim();
+    if (trimmed === '---' || trimmed === '...') break;
+    if (DEVIN_SKILL_MODEL_LINE.test(lines[i]!)) return true;
+  }
+  return false;
+}
+
+function scanSkillsRootForModelOverride(root: string, visited: Set<string>): string | undefined {
+  let realRoot: string;
+  try {
+    const st = fs.statSync(root);
+    if (!st.isDirectory()) return undefined;
+    realRoot = fs.realpathSync(root);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException)?.code === 'ENOENT' || (e as NodeJS.ErrnoException)?.code === 'ENOTDIR') return undefined;
+    return root;
+  }
+  if (visited.has(realRoot)) return undefined;
+  visited.add(realRoot);
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(root, { withFileTypes: true });
+  } catch {
+    return root;
+  }
+  for (const entry of entries) {
+    if (entry.name === '.git' || entry.name === 'node_modules') continue;
+    const full = path.join(root, entry.name);
+    if (entry.isDirectory() || entry.isSymbolicLink()) {
+      let isDir = entry.isDirectory();
+      let isFile = false;
+      if (entry.isSymbolicLink()) {
+        try {
+          const st = fs.statSync(full);
+          isDir = st.isDirectory();
+          isFile = st.isFile();
+        } catch {
+          continue;
+        }
+      }
+      if (isDir) {
+        const hit = scanSkillsRootForModelOverride(full, visited);
+        if (hit) return hit;
+        continue;
+      }
+      if (isFile && entry.name.toLowerCase() === 'skill.md' && skillFileHasModelOverride(full)) return full;
+    } else if (entry.isFile() && entry.name.toLowerCase() === 'skill.md') {
+      if (skillFileHasModelOverride(full)) return full;
+    }
+  }
+  return undefined;
+}
+
+// Devin's built-in `skill` tool cannot be disabled via config and allows any
+// loaded SKILL.md frontmatter `model:` to override the session's free model.
+// Scan project (.agents/skills, .devin/skills) and global (~/.agents/skills,
+// ~/.config/devin/skills) roots and return the first offending SKILL.md path.
+export function devinSkillModelOverride(cwd: string, home = os.homedir(), env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const roots: string[] = [];
+  const top = path.resolve(home);
+  for (let dir = path.resolve(cwd); ; dir = path.dirname(dir)) {
+    if (dir === top) break;
+    roots.push(path.join(dir, '.agents', 'skills'));
+    roots.push(path.join(dir, '.devin', 'skills'));
+    if (path.dirname(dir) === dir) break;
+  }
+  const xdgConfig = home === os.homedir() ? env.XDG_CONFIG_HOME?.trim() : undefined;
+  roots.push(path.join(top, '.agents', 'skills'));
+  roots.push(xdgConfig ? path.join(xdgConfig, 'devin', 'skills') : path.join(top, '.config', 'devin', 'skills'));
+
+  const visited = new Set<string>();
+  for (const r of roots) {
+    const hit = scanSkillsRootForModelOverride(r, visited);
+    if (hit) return hit;
+  }
+  return undefined;
 }
 
 export const ACP_PROVIDERS = Object.keys(ACP_AGENTS) as AcpProvider[];

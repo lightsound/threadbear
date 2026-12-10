@@ -707,13 +707,15 @@ output cannot renew image work. Rejected oversized output imports no images.
   (`devinPath` in `runner.json`, `~/.local/bin/devin`, or `devin` on your PATH,
   with `~/.local/share/devin/credentials.toml` present, never opened), it starts
   `devin --config <temp config.json> acp --process-model in-process`
-  for Devin threads, runs `devin --config <temp config.json> models list --process-model in-process`
-  to check which non-Fusion, non-Ultrafast models currently carry a standalone
-  `Free` tag (failing closed if none are free or a requested model becomes paid,
-  and resetting non-standard Ultrafast speed back to `standard`),
-  and keeps a runner-owned config
-  file under your temp folder (`threadbear-devin-config-*`) disabling subagents
-  (`subagents_enabled: false`, `disabled_tools: ["run_subagent", "read_subagent"]`)
+  for Devin threads, runs `devin --config <temp config.json> models list --format json --process-model in-process`
+  to check which non-Fusion, non-Ultrafast SWE-2 models currently carry
+  `cost_tier: "Free"` (failing closed if none are free, if a requested model
+  becomes paid, or if a loaded `SKILL.md` declares a frontmatter `model:`
+  override, and resetting non-standard Ultrafast speed back to `standard`),
+  clears `DEVIN_REFUSAL_FALLBACK`, and keeps a runner-owned config
+  file under your temp folder (`threadbear-devin-config-*`) disabling auto-update
+  (`auto_update: false`), subagents
+  (`subagents_enabled: false`, `disabled_tools: ["run_subagent", "read_subagent"]`),
   and third-party tool config imports (`claude`, `cursor`, `windsurf`, `opencode`, `zed`,
   `codex`, `copilot`, `kiro`, `cloud`) while keeping `AGENTS.md` rules enabled.
   It runs `devin --version` on startup and `devin update` only when you press

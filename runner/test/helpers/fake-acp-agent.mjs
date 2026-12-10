@@ -46,21 +46,36 @@ if (process.argv.includes('models') && process.argv.includes('list')) {
     if (errMsg) process.stderr.write(`${errMsg}\n`);
     process.exit(1);
   }
+  const defaultModelsJson = JSON.stringify({
+    families: [
+      {
+        family_uid: 'swe-2-1',
+        variants: [
+          { model_uid: 'swe-2-1-medium', label: 'SWE-2.1 Medium', cost_tier: 'Free' },
+          { model_uid: 'swe-2-1-medium-lightning', label: 'SWE-2.1 Ultrafast Medium', cost_tier: 'High cost', cost_summary: '$5 / 1M Input · $25 / 1M Output' },
+        ],
+      },
+      {
+        family_uid: 'swe-2',
+        variants: [{ model_uid: 'swe-2-high', label: 'SWE-2 High', cost_tier: 'Free' }],
+      },
+      {
+        family_uid: 'swe-2-flash',
+        variants: [{ model_uid: 'swe-2-flash-medium', label: 'SWE-2 Flash Medium', cost_tier: 'Free' }],
+      },
+      {
+        family_uid: 'fusion',
+        variants: [{ model_uid: 'fusion-claude-opus-5-5-medium-sidekick-swe-2-medium', label: 'Fusion', cost_tier: 'High cost', cost_summary: '$4 / 1M Input · Sidekick: Free' }],
+      },
+      {
+        family_uid: 'claude-opus-5-5',
+        variants: [{ model_uid: 'claude-opus-5-5-medium', label: 'Claude Opus 5.5', cost_tier: 'High cost', cost_summary: '$4 / 1M Input · $20 / 1M Output' }],
+      },
+    ],
+  });
   const out = env.FAKE_DEVIN_MODELS_LIST_FILE
     ? fs.readFileSync(env.FAKE_DEVIN_MODELS_LIST_FILE, 'utf8')
-    : env.FAKE_DEVIN_MODELS_LIST ?? [
-    'SWE-2.1 (swe-2.1)',
-    '  swe-2-1-medium                                                             SWE-2.1 Medium  [262K context, Free]',
-    '  swe-2-1-medium-lightning                                                   SWE-2.1 Ultrafast Medium  [262K context, $5 / 1M Input · $25 / 1M Output]',
-    'SWE-2 (swe-2)',
-    '  swe-2-high                                                                 SWE-2 High  [262K context, Free]',
-    'SWE-2 Flash (swe-2-flash)',
-    '  swe-2-flash-medium                                                         SWE-2 Flash Medium  [262K context, Free]',
-    'Fusion',
-    '  fusion-claude-opus-5-5-medium-sidekick-swe-2-medium                        Fusion  [1M context, $4 / 1M Input · Sidekick: Free]',
-    'Claude Opus 5.5',
-    '  claude-opus-5-5-medium                                                     Claude Opus 5.5  [1M context, $4 / 1M Input · $20 / 1M Output]',
-  ].join('\n');
+    : env.FAKE_DEVIN_MODELS_LIST ?? defaultModelsJson;
   process.stdout.write(`${out}\n`);
   process.exit(0);
 }

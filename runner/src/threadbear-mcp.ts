@@ -2166,6 +2166,7 @@ export function buildThreadbearTools(
         // first one's place, so it's asked for whole (from Codex's review).
         return oneReplyAccepted(needs === 'you', restart, Boolean(before?.landed && before.replied) || control.cardReopened?.(selfId) === true);
       })),
+      { annotations: { readOnlyHint: true } },
     );
 
   // Says what the turn needs from Mike. The runner reads it from the
@@ -2330,6 +2331,7 @@ export function buildThreadbearTools(
           ? `${ENDED} will wait in Needs you${archive ? ', and stays in the inbox, as it needs something from the user' : ''}.${restart} Stop here, with no more text: the user has your reply, the asks go in a card under it, and nothing written now reaches them.`
           : `${ENDED} is done${archive ? `, and will be ${away} once the turn is over` : ''}. Stop here, with no more text: the user has your reply, and nothing written now reaches them.`;
       })),
+      { annotations: { readOnlyHint: true } },
     );
 
   // The form today's setting picks, which a new thread is shown. A thread
