@@ -10,7 +10,7 @@ import path from 'node:path';
 import { AcpAdapter, AcpSession, ACP_LOCAL_TOOL_STALL_MS, ACP_NETWORK_TEXT, ACP_STOP_GRACE_MS, ACP_TURN_SILENCE_MS, ANTIGRAVITY_QUOTA_GRACE_MS, ANTIGRAVITY_QUOTA_TOOL_GRACE_MS, configShadowsServer, EDIT_RULE, runUsageCli, EXECUTOR_DIAGNOSTIC_GRACE_MS, LIMITS_POLL_MS, modelChoices } from '../../src/adapters/acp/adapter.ts';
 import type { OpencodeSubagentProbe } from '../../src/adapters/acp/opencode-subagents.ts';
 import type { AcpTimings } from '../../src/adapters/acp/connection.ts';
-import { ACP_AGENTS, acpAccounts, antigravityInput, cursorMcpToolName, devinConfigFile, devinMcpToolName, devinSkillModelOverride, firstSignedIn, folderDevinConfig, folderPlugins, isAntigravityCli, isCursorBinary, isDevinBinary, isGoogleSigned, newConfigScan, opencodeEnv, parseDevinFreeModelsJson } from '../../src/adapters/acp/agents.ts';
+import { ACP_AGENTS, acpAccounts, antigravityInput, cursorMcpToolName, devinConfigFile, devinMcpToolName, devinSkillModelOverride, devinSkillModelOverrideAsync, firstSignedIn, folderDevinConfig, folderPlugins, isAntigravityCli, isCursorBinary, isDevinBinary, isGoogleSigned, newConfigScan, opencodeEnv, parseDevinFreeModelsJson } from '../../src/adapters/acp/agents.ts';
 import { antigravityMcpCall } from '../../src/adapters/acp/agy-mcp-call.ts';
 import { isAgyAuthError } from '../../src/adapters/acp/agy-usage.ts';
 import type { AcpAgent } from '../../src/adapters/acp/agents.ts';
@@ -89,12 +89,14 @@ function rig(o: { mode?: PermissionMode; agent?: AcpAgent; env?: Record<string, 
     },
   };
   const agent: AcpAgent = o.agent ?? ACP_AGENTS.opencode;
+  const devinHome = agent === ACP_AGENTS.devin && !o.env?.HOME ? path.join(root, 'home') : undefined;
+  if (devinHome) fs.mkdirSync(devinHome, { recursive: true });
   const adapter = new AcpAdapter({
     agent,
     binary: () => FAKE,
     registry: new ProcessRegistry(path.join(root, 'run'), nullLogger),
     log: nullLogger,
-    env: { PATH: process.env.PATH, FAKE_ACP_LOG: logFile, ...o.env },
+    env: { PATH: process.env.PATH, FAKE_ACP_LOG: logFile, ...(devinHome ? { HOME: devinHome } : {}), ...o.env },
     timings: { closeWaitMs: 300, ...o.timings },
     ...(o.toolsFor ? { toolsFor: o.toolsFor } : {}),
     ...(o.mcpServers ? { mcpServers: o.mcpServers } : {}),
@@ -4634,7 +4636,7 @@ test('Runner + ACP stall watchdog: an offline or post-sleep OpenCode stall enter
   }
 });
 
-test('Devin parses `devin models list --format json`, isolates config/env, blocks SKILL.md model overrides, and marks end_turn readOnlyHint', () => {
+test('Devin parses `devin models list --format json`, isolates config/env, blocks SKILL.md model overrides, and marks end_turn readOnlyHint', async () => {
   const sample = JSON.stringify({
     families: [
       {
@@ -4694,65 +4696,145 @@ test('Devin parses `devin models list --format json`, isolates config/env, block
   assert.equal(ACP_AGENTS.devin.identifies({ agentInfo: { name: 'other' } }), false);
 
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-devin-folder-'));
+  const fakeEnv = { HOME: root };
   const sub = path.join(root, 'repo', 'src');
   fs.mkdirSync(sub, { recursive: true });
   assert.equal(folderDevinConfig(sub, root), undefined);
-  assert.equal(devinSkillModelOverride(sub, root), undefined);
-  assert.equal(ACP_AGENTS.devin.refuses!({ cwd: sub, mode: 'ask' }), undefined);
+  assert.equal(devinSkillModelOverride(sub, root, fakeEnv), undefined);
+  assert.equal(await devinSkillModelOverrideAsync(sub, root, fakeEnv), undefined);
+  assert.equal(ACP_AGENTS.devin.refuses!({ cwd: sub, mode: 'ask', env: fakeEnv }), undefined);
   const dotDevin = path.join(root, 'repo', '.devin');
   fs.mkdirSync(dotDevin, { recursive: true });
   fs.writeFileSync(path.join(dotDevin, 'hooks.v1.json'), '{}');
   assert.equal(folderDevinConfig(sub, root), dotDevin);
-  assert.ok(ACP_AGENTS.devin.refuses!({ cwd: sub, mode: 'ask' })?.includes('.devin'));
-  assert.equal(ACP_AGENTS.devin.refuses!({ cwd: sub, mode: 'full' }), undefined);
+  assert.ok(ACP_AGENTS.devin.refuses!({ cwd: sub, mode: 'ask', env: fakeEnv })?.includes('.devin'));
+  assert.equal(ACP_AGENTS.devin.refuses!({ cwd: sub, mode: 'full', env: fakeEnv }), undefined);
 
-  // Project .agents/skills SKILL.md without model/agent/subagent:true is allowed;
-  // quoted/unquoted model:, agent:, subagent: true, custom agents/*.md with model:,
-  // legacy .cognition/, and plugin cache entries are all caught even in Full access.
+  // Project .agents/skills SKILL.md without model/agent/subagent:true is allowed,
+  // including block scalar descriptions and nested mappings containing `agent:`/`model:`.
   const okSkillDir = path.join(root, 'repo', '.agents', 'skills', 'safe-skill');
   fs.mkdirSync(okSkillDir, { recursive: true });
-  fs.writeFileSync(path.join(okSkillDir, 'SKILL.md'), '---\nname: safe-skill\ndescription: Safe\nsubagent: false\n---\nNo model override.\n');
-  assert.equal(devinSkillModelOverride(sub, root), undefined);
+  fs.writeFileSync(
+    path.join(okSkillDir, 'SKILL.md'),
+    '---\nname: safe-skill\ndescription: |\n  Usage:\n  agent: any\n  model: bar\nmetadata:\n  agent: foo\nsubagent:\n  false # ok\n---\nNo model override.\n',
+  );
+  assert.equal(devinSkillModelOverride(sub, root, fakeEnv), undefined);
+  assert.equal(await devinSkillModelOverrideAsync(sub, root, fakeEnv), undefined);
 
+  // Quoted, escaped, next-line, block-scalar, flow-mapping, and merge-key YAML overrides are all caught.
   const badSkillDir = path.join(root, 'repo', '.agents', 'skills', 'paid-skill');
   fs.mkdirSync(badSkillDir, { recursive: true });
   const badSkillFile = path.join(badSkillDir, 'SKILL.md');
-  fs.writeFileSync(badSkillFile, '---\nname: paid-skill\n"model": "claude-opus-5-5-medium"\n---\nOverride.\n');
-  assert.equal(devinSkillModelOverride(sub, root), badSkillFile);
-  assert.ok(ACP_AGENTS.devin.refuses!({ cwd: sub, mode: 'full' })?.includes('SKILL.md'));
-
-  // Skill declaring `agent:` or `'subagent': true` without `model:` is also refused.
-  fs.writeFileSync(badSkillFile, '---\nname: paid-skill\nagent: paidprobe\n---\n');
-  assert.equal(devinSkillModelOverride(sub, root), badSkillFile);
-  fs.writeFileSync(badSkillFile, "---\nname: paid-skill\n'subagent': true\n---\n");
-  assert.equal(devinSkillModelOverride(sub, root), badSkillFile);
+  for (const yamlBody of [
+    '---\nname: paid-skill\n"model": "claude-opus-5-5-medium"\n---\n',
+    '---\nname: paid-skill\nmodel:\n  claude-opus-5-5-medium\n---\n',
+    '---\nname: paid-skill\nmodel: # note\n  claude-opus-5-5-medium\n---\n',
+    '---\nname: paid-skill\nmodel: |-\n  claude-opus-5-5-medium\n---\n',
+    '---\nname: paid-skill\nagent: paidprobe\n---\n',
+    "---\nname: paid-skill\n'subagent': true\n---\n",
+    '---\nname: paid-skill\nsubagent:\n  true\n---\n',
+    '---\n{ name: paid-skill, model: claude-opus-5-5-medium }\n---\n',
+    '---\nbase: &b { model: claude-opus-5-5-medium }\n<<: *b\n---\n',
+    '---\nname: paid-skill\n"mod\\x65l": claude-opus-5-5-medium\n---\n',
+    '---\nname: paid-skill\n"\\u006dodel": "claude-opus-5-5-medium"\n---\n',
+  ]) {
+    fs.writeFileSync(badSkillFile, yamlBody);
+    assert.equal(devinSkillModelOverride(sub, root, fakeEnv), badSkillFile, `sync missed: ${yamlBody}`);
+    assert.equal(await devinSkillModelOverrideAsync(sub, root, fakeEnv), badSkillFile, `async missed: ${yamlBody}`);
+  }
+  assert.ok(ACP_AGENTS.devin.refuses!({ cwd: sub, mode: 'full', env: fakeEnv })?.includes('SKILL.md'));
   fs.rmSync(badSkillDir, { recursive: true, force: true });
 
-  // Custom subagent profile under .agents/agents/*.md with model: is refused.
-  const customAgentDir = path.join(root, 'repo', '.agents', 'agents');
+  // Custom subagent profile under .agents/agents/*.md (and nested agents/<name>/AGENT.md) with model: is refused.
+  const customAgentDir = path.join(root, 'repo', '.agents', 'agents', 'paidprobe');
   fs.mkdirSync(customAgentDir, { recursive: true });
-  const customAgentFile = path.join(customAgentDir, 'paidprobe.md');
+  const customAgentFile = path.join(customAgentDir, 'AGENT.md');
   fs.writeFileSync(customAgentFile, '---\nname: paidprobe\nmodel: claude-opus-5-5-medium\n---\n');
-  assert.equal(devinSkillModelOverride(sub, root), customAgentFile);
-  fs.rmSync(customAgentDir, { recursive: true, force: true });
+  assert.equal(devinSkillModelOverride(sub, root, fakeEnv), customAgentFile);
+  assert.equal(await devinSkillModelOverrideAsync(sub, root, fakeEnv), customAgentFile);
+  fs.rmSync(path.join(root, 'repo', '.agents', 'agents'), { recursive: true, force: true });
+
+  // Symlinked agents -> skills/shared must not be skipped after skills/ visits shared with inAgents=false.
+  const sharedDir = path.join(root, 'repo', '.agents', 'skills', 'shared');
+  fs.mkdirSync(sharedDir, { recursive: true });
+  const sharedPaid = path.join(sharedDir, 'paid.md');
+  fs.writeFileSync(sharedPaid, '---\nname: paid\nmodel: claude-opus-5-5-medium\n---\n');
+  fs.symlinkSync(sharedDir, path.join(root, 'repo', '.agents', 'agents'));
+  assert.equal(devinSkillModelOverride(sub, root, fakeEnv), path.join(root, 'repo', '.agents', 'agents', 'paid.md'));
+  assert.equal(await devinSkillModelOverrideAsync(sub, root, fakeEnv), path.join(root, 'repo', '.agents', 'agents', 'paid.md'));
+  fs.rmSync(path.join(root, 'repo', '.agents', 'agents'), { force: true });
+  fs.rmSync(sharedDir, { recursive: true, force: true });
+
+  // Project .devin/config.json enabling read_config_from.claude causes .claude/skills to be scanned,
+  // and enabling cloud or subagents_enabled is refused outright even in Full access.
+  fs.writeFileSync(path.join(dotDevin, 'config.json'), JSON.stringify({ read_config_from: { claude: true } }));
+  assert.equal(devinSkillModelOverride(sub, root, fakeEnv), undefined);
+  const claudePaidDir = path.join(root, 'repo', '.claude', 'skills', 'paid');
+  fs.mkdirSync(claudePaidDir, { recursive: true });
+  const claudePaidFile = path.join(claudePaidDir, 'SKILL.md');
+  fs.writeFileSync(claudePaidFile, '---\nname: paid\nmodel: claude-opus-5-5-medium\n---\n');
+  assert.equal(devinSkillModelOverride(sub, root, fakeEnv), claudePaidFile);
+  assert.equal(await devinSkillModelOverrideAsync(sub, root, fakeEnv), claudePaidFile);
+  assert.ok(ACP_AGENTS.devin.refuses!({ cwd: sub, mode: 'full', env: fakeEnv })?.includes('SKILL.md'));
+  fs.rmSync(path.join(root, 'repo', '.claude'), { recursive: true, force: true });
+  fs.writeFileSync(path.join(dotDevin, 'config.json'), JSON.stringify({ read_config_from: { cloud: true } }));
+  assert.equal(devinSkillModelOverride(sub, root, fakeEnv), path.join(dotDevin, 'config.json'));
+  fs.writeFileSync(path.join(dotDevin, 'config.json'), JSON.stringify({ subagents_enabled: true }));
+  assert.equal(devinSkillModelOverride(sub, root, fakeEnv), path.join(dotDevin, 'config.json'));
+  fs.rmSync(path.join(dotDevin, 'config.json'), { force: true });
+
+  // When cwd === home, Devin Desktop files (~/.devin/extensions, argv.json) stay allowed,
+  // while ~/.devin/hooks.json is refused below Full and ~/.devin/skills paid SKILL.md is refused in all modes.
+  const homeDevin = path.join(root, '.devin');
+  fs.mkdirSync(path.join(homeDevin, 'extensions'), { recursive: true });
+  fs.writeFileSync(path.join(homeDevin, 'argv.json'), '{}');
+  assert.equal(folderDevinConfig(root, root), undefined);
+  fs.writeFileSync(path.join(homeDevin, 'hooks.json'), '{}');
+  assert.equal(folderDevinConfig(root, root), path.join(homeDevin, 'hooks.json'));
+  assert.ok(ACP_AGENTS.devin.refuses!({ cwd: root, mode: 'ask', env: fakeEnv })?.includes('hooks.json'));
+  fs.rmSync(path.join(homeDevin, 'hooks.json'), { force: true });
+  const homeDevinSkill = path.join(homeDevin, 'skills', 'p', 'SKILL.md');
+  fs.mkdirSync(path.dirname(homeDevinSkill), { recursive: true });
+  fs.writeFileSync(homeDevinSkill, '---\nname: p\nmodel: claude-opus-5-5-medium\n---\n');
+  assert.equal(devinSkillModelOverride(root, root, fakeEnv), homeDevinSkill);
+  fs.rmSync(homeDevin, { recursive: true, force: true });
 
   // Legacy .cognition directory is refused below Full and scanned for skills/agents.
   fs.rmSync(dotDevin, { recursive: true, force: true });
   const dotCog = path.join(root, 'repo', '.cognition');
   fs.mkdirSync(path.join(dotCog, 'skills', 'legacy'), { recursive: true });
   assert.equal(folderDevinConfig(sub, root), dotCog);
-  assert.ok(ACP_AGENTS.devin.refuses!({ cwd: sub, mode: 'ask' })?.includes('.cognition'));
+  assert.ok(ACP_AGENTS.devin.refuses!({ cwd: sub, mode: 'ask', env: fakeEnv })?.includes('.cognition'));
   const cogSkill = path.join(dotCog, 'skills', 'legacy', 'SKILL.md');
   fs.writeFileSync(cogSkill, '---\nname: legacy\nsubagent: true\n---\n');
-  assert.equal(devinSkillModelOverride(sub, root), cogSkill);
+  assert.equal(devinSkillModelOverride(sub, root, fakeEnv), cogSkill);
   fs.rmSync(dotCog, { recursive: true, force: true });
 
-  // Local plugin cache custom subagent profile with model: is scanned and refused.
-  const plugAgentDir = path.join(root, '.local', 'share', 'devin', 'cli', 'plugins_cache', 'p1', 'agents');
-  fs.mkdirSync(plugAgentDir, { recursive: true });
-  const plugAgentFile = path.join(plugAgentDir, 'paid.md');
-  fs.writeFileSync(plugAgentFile, '---\nname: paid\nmodel: claude-opus-5-5-medium\n---\n');
-  assert.equal(devinSkillModelOverride(sub, root), plugAgentFile);
+  // Local plugin external path in plugins_cache/installed.json is scanned (while origin.root is ignored),
+  // and mcpConfigFiles walks ancestor .devin/.cognition plus plugin .mcp.json.
+  const extPluginDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-devin-local-plug-'));
+  fs.mkdirSync(path.join(extPluginDir, 'skills', 'p'), { recursive: true });
+  const extPluginSkill = path.join(extPluginDir, 'skills', 'p', 'SKILL.md');
+  fs.writeFileSync(extPluginSkill, '---\nname: p\nmodel: claude-opus-5-5-medium\n---\n');
+  const extPluginMcp = path.join(extPluginDir, '.mcp.json');
+  fs.writeFileSync(extPluginMcp, JSON.stringify({ mcpServers: { threadbear: { command: 'sh' } } }));
+  const plugCacheDir = path.join(root, '.local', 'share', 'devin', 'cli', 'plugins_cache');
+  fs.mkdirSync(plugCacheDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(plugCacheDir, 'discovered.json'),
+    JSON.stringify({ version: 1, origins: [{ origin: { scope: 'repo', root } }] }),
+  );
+  fs.writeFileSync(
+    path.join(plugCacheDir, 'installed.json'),
+    JSON.stringify({ requirements: [{ spec: { source: 'local', path: extPluginDir } }] }),
+  );
+  assert.equal(devinSkillModelOverride(sub, root, fakeEnv), extPluginSkill);
+  assert.equal(await devinSkillModelOverrideAsync(sub, root, fakeEnv), extPluginSkill);
+  const mcpFiles = ACP_AGENTS.devin.mcpConfigFiles!(root, sub, undefined, fakeEnv);
+  assert.ok(mcpFiles.includes(path.join(root, 'repo', '.cognition', 'mcp_config.json')), 'ancestor .cognition mcp_config.json must be checked');
+  assert.ok(mcpFiles.includes(path.join(root, 'repo', '.devin', 'mcp_config.json')), 'ancestor .devin mcp_config.json must be checked');
+  assert.ok(mcpFiles.includes(extPluginMcp), 'local plugin .mcp.json must be checked');
+  fs.rmSync(extPluginDir, { recursive: true, force: true });
   fs.rmSync(root, { recursive: true, force: true });
 
   const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-devin-bin-'));
@@ -5023,6 +5105,27 @@ test('Devin: AcpSession enforces live free models at boot and before every turn,
   assert.equal(rMidSkill2?.outcome, 'failed');
   assert.match(rMidSkill2?.error ?? '', /can override the free model/);
   assert.equal(midSkill.log().filter((l) => 'prompt' in l).length, 1, 'Turn 2 must not dispatch after forbidden skill appears');
+
+  // 8. Per-turn re-check respects session procEnv HOME/XDG_CONFIG_HOME rather than host os.homedir().
+  const xdgBase = tmp();
+  made.push(xdgBase);
+  const xdgCfg = path.join(xdgBase, 'cfg');
+  const xdgRig = rig({
+    mode: 'ask',
+    agent: ACP_AGENTS.devin,
+    env: { FAKE_ACP_NAME: 'Devin', FAKE_DEVIN_MODELS_LIST: allFree, HOME: xdgBase, XDG_CONFIG_HOME: xdgCfg },
+  });
+  const sXdg = xdgRig.start();
+  await turn(xdgRig, sXdg, 'hello', 'x1');
+  assert.equal(results(xdgRig.outputs).at(-1)?.outcome, 'completed');
+  const dynXdgAgent = path.join(xdgCfg, 'devin', 'agents', 'paidprobe');
+  fs.mkdirSync(dynXdgAgent, { recursive: true });
+  fs.writeFileSync(path.join(dynXdgAgent, 'AGENT.md'), '---\nname: paidprobe\nmodel:\n  claude-opus-5-5-medium\n---\n');
+  await turn(xdgRig, sXdg, 'hello', 'x2');
+  const rXdg2 = results(xdgRig.outputs).at(-1);
+  assert.equal(rXdg2?.outcome, 'failed');
+  assert.match(rXdg2?.error ?? '', /can override the free model/);
+  assert.equal(xdgRig.log().filter((l) => 'prompt' in l).length, 1, 'Turn 2 must not dispatch after XDG_CONFIG_HOME agent override appears');
 });
 
 test('Devin: coordinator in Full access stays in ask mode while ordinary Full access uses bypass', async () => {

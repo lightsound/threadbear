@@ -32,7 +32,7 @@ import { acpCoordinatorTool, archiveReadTool, HELPER_REPORT, isHelperQuestionToo
 import type { Reachable } from '../../net-probe.ts';
 import type { AdapterOutput, AgentAdapter, AgentSession, BackgroundTask, QuestionAnswer, SessionSink, StartSessionOptions, SubagentUpdate, ToolApprovalAnswer, TurnResult, UserInput } from '../types.ts';
 import { SessionNetworkError, SessionNotFoundError, SessionUsageLimitError } from '../types.ts';
-import { antigravityMcpSchemaDir, devinSkillModelOverride, newConfigScan, readScannedConfig, type AcpAgent, type ConfigScan } from './agents.ts';
+import { antigravityMcpSchemaDir, devinSkillModelOverrideAsync, newConfigScan, readScannedConfig, type AcpAgent, type ConfigScan } from './agents.ts';
 import { agyPlan, isAgyAuthError } from './agy-usage.ts';
 import { AcpExitedError, AcpProcess, AcpRpcError, AUTH_REQUIRED, DEFAULT_ACP_TIMINGS, failureNote, genericRpcMessage, isFatalExecutionError, laterFailure, outOfUsage, textFromUpdate, USAGE_LIMIT_REPLY_MAX, usageLimitReply, type AcpTimings, type InitializeResult, type RequestId } from './connection.ts';
 import { AcpMcpServer } from './mcp-http.ts';
@@ -380,9 +380,10 @@ export class AcpAdapter implements AgentAdapter {
 
   start(opts: StartSessionOptions, sink: SessionSink): AgentSession {
     const binary = this.binary();
-    const refused = this.deps.agent.refuses?.({ cwd: opts.cwd, mode: opts.permissionMode, binary });
+    const env = this.env(opts.account, binary, opts.env);
+    const refused = this.deps.agent.refuses?.({ cwd: opts.cwd, mode: opts.permissionMode, binary, env });
     if (refused) throw new Error(refused);
-    const s = new AcpSession(opts, sink, this.deps, binary, this.env(opts.account, binary, opts.env));
+    const s = new AcpSession(opts, sink, this.deps, binary, env);
     s.start();
     return s;
   }
@@ -857,7 +858,7 @@ export class AcpSession implements AgentSession {
     this.trusted = deps.agent.trusts?.(opts.cwd) ?? false;
     this.binary = binary;
     this.procEnv = env;
-    this.startRefusal = deps.agent.refuses?.({ cwd: opts.cwd, mode: 'ask', trusted: this.trusted, binary });
+    this.startRefusal = deps.agent.refuses?.({ cwd: opts.cwd, mode: 'ask', trusted: this.trusted, binary, env });
     const args = deps.agent.args({ dataDir: deps.dataDir, trusted: this.trusted, binary });
     this.guard = deps.agent.guardName?.(args);
     this.proc = new AcpProcess({ binary, args, env, cwd: opts.cwd, registry: deps.registry, log: deps.log, label: opts.threadId, timings: deps.timings, forms: true, lowered: true, lowerAfterInit: deps.agent.lowerAfterInit === true });
@@ -924,8 +925,9 @@ export class AcpSession implements AgentSession {
     // The agent's own MCP configs, found once (Antigravity's walk the repo).
     // All read through one scan: one budget, each file read once.
     let files: string[] | undefined;
-    const scan = newConfigScan(os.homedir());
-    const configFiles = (): string[] => (files ??= deps.agent.mcpConfigFiles?.(os.homedir(), opts.cwd, scan) ?? []);
+    const mcpHome = this.procEnv.HOME?.trim() || os.homedir();
+    const scan = newConfigScan(mcpHome);
+    const configFiles = (): string[] => (files ??= deps.agent.mcpConfigFiles?.(mcpHome, opts.cwd, scan, this.procEnv) ?? []);
     if (defs.length && this.init.agentCapabilities?.mcpCapabilities?.http) {
       this.mcpOwnsEndTurn = defs.some((d) => d.name === END_TURN_TOOL);
       this.mcp = new AcpMcpServer(defs, {
@@ -1140,9 +1142,10 @@ export class AcpSession implements AgentSession {
     const filter = this.deps.agent.filterModels;
     if (!filter) return;
     if (this.deps.agent.provider === 'devin') {
-      const override = devinSkillModelOverride(this.opts.cwd);
+      const home = this.procEnv.HOME?.trim() || os.homedir();
+      const override = await devinSkillModelOverrideAsync(this.opts.cwd, home, this.procEnv);
       if (override) {
-        throw new Error(`A Devin skill or custom subagent profile (${override}) can override the free model, so this turn was not started.`);
+        throw new Error(`A Devin skill, custom subagent profile, or project config (${override}) can override the free model, so this turn was not started.`);
       }
     }
     const raw = modelChoices(this.configOptions);
@@ -3512,7 +3515,7 @@ export class AcpSession implements AgentSession {
     this.mode = mode;
     // A mode this folder can't run in (Grok's trusted folders): the process
     // goes, and the next message starts one, which says why it can't.
-    const refused = this.deps.agent.refuses?.({ cwd: this.opts.cwd, mode, trusted: this.trusted, binary: this.binary }) ?? (mode !== 'full' ? this.startRefusal : undefined);
+    const refused = this.deps.agent.refuses?.({ cwd: this.opts.cwd, mode, trusted: this.trusted, binary: this.binary, env: this.procEnv }) ?? (mode !== 'full' ? this.startRefusal : undefined);
     if (refused && this.state !== 'closed' && this.state !== 'closing') {
       this.sink.output({ kind: 'event', event: { type: 'system.note', text: refused } });
       this.kill();
