@@ -92,10 +92,6 @@ export type LimitRecheckDeps = {
   record: (accountId: string, reading: UsageReading) => void;
   // Whether the runner holds a login out after a turn ran it dry.
   dry?: (accountId: string) => boolean;
-  // A limit probe rejected as signed out (e.g. `agy usage --json` after /logout),
-  // or succeeded after an earlier refusal.
-  onAuthRefused?: (accountId: string, message?: string) => void;
-  onAuthWorked?: (accountId: string) => void;
   // A read failed: true when the error says the login's sign-in was refused,
   // and the runner has counted it signed out as for a refused turn. A login
   // held out of room runs no turns, so this is how its ended sign-in shows
@@ -231,7 +227,6 @@ export class LimitRecheck {
         if (this.stopped) return;
         this.failures.delete(account.id);
         if (!l) return;
-        this.deps.onAuthWorked?.(account.id);
         // A turn's reading or a reset's that landed while this one was
         // out is newer than what it saw: keep that, drop this.
         const current = this.deps.accounts().find((a) => a.id === account.id);
@@ -257,21 +252,12 @@ export class LimitRecheck {
         // worked since: this refusal is old news.
         const current = this.deps.accounts().find((a) => a.id === account.id);
         const stale = !current || current.usage?.readAt !== before;
-        if (!this.stopped && !stale) {
-          if ((e as { errorKind?: unknown } | null)?.errorKind === 'auth' && this.deps.onAuthRefused) {
-            this.deps.onAuthRefused(account.id, e instanceof Error ? e.message : error);
-            this.failures.delete(account.id);
-            this.retryAt.delete(account.id);
-            this.deps.log.info("a login's limits read was refused: counted as signed out", { accountId: account.id, error });
-            return;
-          }
-          // Signed out now, so the next pass passes it by: no retry, no warning.
-          if (this.deps.refused?.(account, error, now)) {
-            this.failures.delete(account.id);
-            this.retryAt.delete(account.id);
-            this.deps.log.info("a login's limits read was refused: counted as signed out", { accountId: account.id, error });
-            return;
-          }
+        // Signed out now, so the next pass passes it by: no retry, no warning.
+        if (!this.stopped && !stale && this.deps.refused?.(account, error, now)) {
+          this.failures.delete(account.id);
+          this.retryAt.delete(account.id);
+          this.deps.log.info("a login's limits read was refused: counted as signed out", { accountId: account.id, error });
+          return;
         }
         const n = (this.failures.get(account.id) ?? 0) + 1;
         this.failures.set(account.id, n);

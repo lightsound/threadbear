@@ -1247,17 +1247,7 @@ export class Runner {
     // made outside Threadbear lifts it (limit-recheck.ts).
     if (this.usage) {
       const usage = this.usage;
-      this.limitRecheck = new LimitRecheck({
-        clock: this.clock,
-        log: this.log,
-        accounts: () => this.safeAccounts(),
-        adapters: this.adapters,
-        record: (id, r) => this.recordReading(usage, id, r),
-        dry: (id) => (this.ranDry.get(id) ?? 0) > this.clock.now(),
-        onAuthRefused: (id, msg) => {
-          this.signIn?.noteRefused(id, refusalHoldMs(msg));
-        },
-        onAuthWorked: (id) => this.signIn?.noteWorked(id),
+      this.limitRecheck = new LimitRecheck({ clock: this.clock, log: this.log, accounts: () => this.safeAccounts(), adapters: this.adapters, record: (id, r) => this.recordReading(usage, id, r), dry: (id) => (this.ranDry.get(id) ?? 0) > this.clock.now(),
         // Codex refused the read for its sign-in, after trying to renew it
         // (CodexAdapter.readLimits): counted as a refused turn is.
         refused: (account, error, since) => {
