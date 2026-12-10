@@ -86,6 +86,7 @@ export function antigravityRunsBothGroups(account: Account): boolean {
 export function antigravityModelGroup(account: Account, model: string | undefined): AntigravityModelGroup | undefined {
   return model && antigravityRunsBothGroups(account) ? groupOf(account, model) : undefined;
 }
+
 export function antigravityGroupWindows(account: Account, group: AntigravityModelGroup): UsageWindow[] {
   const windows = account.usage?.windows ?? [];
   if (group === 'gemini') return windows.filter((w) => w.kind === 'weekly' || w.kind === 'five_hour');

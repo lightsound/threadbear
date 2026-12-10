@@ -104,7 +104,7 @@ import {
 } from '../../src/pools.ts';
 
 // Independent contract constants (never imported at runtime from production).
-const MODEL_PROVIDERS: readonly Provider[] = ['claude', 'codex', 'cursor', 'opencode', 'grok', 'antigravity'];
+const MODEL_PROVIDERS: readonly Provider[] = ['claude', 'codex', 'cursor', 'opencode', 'grok', 'antigravity', 'devin'];
 const MODEL_PROVIDER_NAMES: Record<Provider, string> = {
   claude: 'Claude',
   codex: 'Codex',
@@ -112,8 +112,9 @@ const MODEL_PROVIDER_NAMES: Record<Provider, string> = {
   opencode: 'OpenCode',
   grok: 'Grok',
   antigravity: 'Gemini',
+  devin: 'Devin',
 };
-const MODEL_ACP_ACCOUNT_IDS: readonly string[] = ['cursor-main', 'opencode-main', 'grok-main', 'antigravity-main'];
+const MODEL_ACP_ACCOUNT_IDS: readonly string[] = ['cursor-main', 'opencode-main', 'grok-main', 'antigravity-main', 'devin-main'];
 const MODEL_MIN_ROOM_PERCENT = 1;
 const MODEL_UNKNOWN_WAIT_MS = 30 * 60_000;
 const MODEL_WAIT_SLACK_MS = 60_000;
@@ -602,6 +603,7 @@ oracleProperty({
       'weekly-reset-order-and-prefer-tie',
       'current-sticky',
       'prefer-unknown-room',
+      'prefer-out-unknown-room',
       'ineligible-excluded',
     ],
     constructed: [
@@ -798,6 +800,25 @@ oracleProperty({
         }),
       },
       {
+        // A signed-out preferred login with no usage reading is returned at once
+        // if the preferred lookup stops checking whether it is out.
+        name: 'prefer-out-unknown-room',
+        enters: ['prefer-out-unknown-room'],
+        build: (base): FailoverHistory => ({
+          ...base,
+          queryProviderIdx: 0,
+          threadIdx: 0,
+          currentIdx: undefined,
+          preferIdx: 1,
+          excludeMask: 0,
+          useFractionalFloor: false,
+          accounts: [
+            makeSimpleAccountSpec({ providerIdx: 0, fivePct: 80, weekPct: 80, weekResetDeltaMins: 200 }),
+            makeSimpleAccountSpec({ providerIdx: 0, signedOut: true, hasUsage: false }),
+          ],
+        }),
+      },
+      {
         name: 'ineligible-excluded',
         enters: ['ineligible-excluded'],
         build: (base): FailoverHistory => ({
@@ -856,6 +877,12 @@ oracleProperty({
     if (plan.pickOpts.prefer !== undefined && expected.picked === plan.pickOpts.prefer) {
       const pref = plan.accounts.find((a) => a.id === plan.pickOpts.prefer);
       if (pref && modelAccountRoom(pref) === undefined) reached.add('prefer-unknown-room');
+    }
+    if (plan.pickOpts.prefer !== undefined) {
+      const preferredOut = plan.accounts.find((a) => a.id === plan.pickOpts.prefer);
+      if (preferredOut && modelLoginOut(preferredOut) && modelAccountRoom(preferredOut) === undefined) {
+        reached.add('prefer-out-unknown-room');
+      }
     }
     const eligibleMains = plan.pool.accountIds
       .map((id) => plan.accounts.find((a) => a.id === id))

@@ -627,6 +627,7 @@ export const poolsPart = {
       this.markDirty(st);
     }
   },
+
   // A login a turn or small job found at its limit counts as blocked until its
   // window resets (or the error's reset time, else 30 minutes), here and in
   // the UsageStore, which tells clients. The reading may already say so.
