@@ -7,8 +7,11 @@ import os from 'node:os';
 import path from 'node:path';
 import type { Account, ModelChoice, PermissionMode, Provider } from '../../protocol.ts';
 import type { AcpToolCall } from './normalize.ts';
+import { antigravityMcpCall } from './agy-mcp-call.ts';
 import type { InitializeResult } from './connection.ts';
-import { isExecutableFile, onPath } from '../../platform.ts';
+import { isExecutableFile, isLocalPath, onPath } from '../../platform.ts';
+import { readRegular } from '../../fsutil.ts';
+import { isPlainObject } from './plain-object.ts';
 import { grokGuardDir, grokTrusts, guardPluginName } from './grok-guard.ts';
 import { GROK_BILLING_METHOD, grokLimits } from './grok-billing.ts';
 import { agyCliLimits, agyLimits } from './agy-usage.ts';
@@ -74,7 +77,9 @@ export type AcpAgent = {
   // Where the agent's own MCP servers can be set up, its user config and
   // the folder's: one that names a runner server (agent-archive) could stand
   // in for it, so the runner's isn't given or trusted there.
-  mcpConfigFiles?(home: string, cwd: string): string[];
+  // Its files are read through scan (readScannedConfig), the one the
+  // caller then checks them with.
+  mcpConfigFiles?(home: string, cwd: string, scan?: ConfigScan): string[];
   // Its calls to the runner's MCP servers go ahead unasked (Agent Archive's
   // reads): only where a server's name can't be taken over by something the
   // runner doesn't check. Not Grok: an agent profile (GROK_AGENT and the
@@ -339,11 +344,10 @@ export function isGoogleSigned(file: string, platform: NodeJS.Platform = process
   return ok;
 }
 
-// antigravity-acp comes as agy_acp_server.par with localharness_external
-// beside it (Google's download, dl.google.com/agy-extensions), or as the
-// standalone Antigravity CLI (`agy`, installed at ~/.local/bin/agy, run with
-// `agy acp`). All binaries must be signed by Google. Beside where it really
-// is: a link to it can be anywhere.
+// Antigravity comes as Google's `agy` CLI (~/.local/bin/agy, run as `agy
+// acp`), or as the older agy_acp_server.par with localharness_external
+// beside it (dl.google.com/agy-extensions). Each must be Google's. Beside
+// where it really is: a link to it can be anywhere.
 function harnessFor(file: string): string {
   let real = file;
   try {
@@ -358,7 +362,7 @@ export function isAntigravityCli(file: string): boolean {
   try {
     real = fs.realpathSync(file);
   } catch {
-    // Non-existent path in unit tests: fall back to the given basename.
+    // Not there: judged by the name it was given.
   }
   return /^agy(\.exe)?$/i.test(path.basename(real));
 }
@@ -369,19 +373,20 @@ function isAntigravityBinary(file: string): boolean {
   return isAntigravityPar(file) || (isExecutableFile(file) && isAntigravityCli(file) && isGoogleSigned(file));
 }
 
-// Antigravity CLI (`agy acp`, 1.5.x) wraps MCP tool calls as `call_mcp_tool`
-// with `{ ServerName, ToolName, Arguments }` in `rawInput` and no `_meta.mcp`.
-export function antigravityMcpCall(call: unknown): { server: string; tool: string; args?: Record<string, unknown> } | undefined {
-  if (!call || typeof call !== 'object' || Array.isArray(call)) return undefined;
-  const c = call as Record<string, unknown>;
-  if (c.name !== 'call_mcp_tool') return undefined;
-  if (c._meta && typeof c._meta === 'object' && !Array.isArray(c._meta) && (c._meta as Record<string, unknown>).is_mcp_tool_call === false) return undefined;
-  const raw = c.rawInput;
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
-  const r = raw as Record<string, unknown>;
-  if (typeof r.ServerName !== 'string' || !r.ServerName.trim() || typeof r.ToolName !== 'string' || !r.ToolName.trim()) return undefined;
-  const args = r.Arguments && typeof r.Arguments === 'object' && !Array.isArray(r.Arguments) ? (r.Arguments as Record<string, unknown>) : undefined;
-  return { server: r.ServerName, tool: r.ToolName, ...(args ? { args } : {}) };
+// An agent's config file as text: undefined when it isn't there, null when
+// it is but isn't a plain file of at most 1 MB (a named pipe in a repo would
+// hold the runner up), which callers count as naming anything. noFollow:
+// a link there counts as null too.
+function readAgentConfig(file: string, opts: { noFollow?: boolean; oneLink?: boolean } = {}): string | null | undefined {
+  const buf = readRegular(file, 1 << 20, opts);
+  if (buf) return buf.toString('utf8');
+  try {
+    fs.statSync(file);
+    return null;
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException | undefined)?.code;
+    return code === 'ENOENT' || code === 'ENOTDIR' ? undefined : null;
+  }
 }
 
 // Where antigravity-acp keeps its login: GEMINI_HOME, or ~/.gemini.
@@ -429,7 +434,7 @@ export function antigravityInput(raw: Record<string, unknown>, call: Record<stri
   // `mcp` comes from the caller when an earlier frame said so.
   const meta = call._meta;
   const m = Boolean(meta) && typeof meta === 'object' ? (meta as Record<string, unknown>) : {};
-  const mcp = call.mcp === true || m.is_mcp_tool_call === true || (Boolean(m.mcp) && typeof m.mcp === 'object') || Boolean(antigravityMcpCall({ ...call, rawInput: raw }));
+  const mcp = call.mcp === true || call.name === 'call_mcp_tool' || m.is_mcp_tool_call === true || (Boolean(m.mcp) && typeof m.mcp === 'object') || Boolean(antigravityMcpCall({ ...call, rawInput: raw }));
   if (mcp) {
     const args = raw.arguments;
     if (args && typeof args === 'object' && !Array.isArray(args)) {
@@ -455,126 +460,243 @@ const ANTIGRAVITY_READ_KEYS: ReadonlyMap<string, 'string' | 'number'> = new Map(
 
 const AGY_WORKSPACE_ROOTS = ['.agents', '.agent', '_agents', '_agent'] as const;
 const MAX_PLUGINS_JSON_DEPTH = 8;
+// How many plugin folders and manifests one look may name, all told, and how
+// many manifests it may be sent to, repeats included: a repo's plugins.json
+// naming thousands would hold the runner up. Past either, it counts as naming
+// anything.
+const MAX_MANIFEST_PATHS = 64;
+const MAX_MANIFEST_VISITS = 64;
 
-// Each plugin's mcp_config.json under a `plugins/` root. Fails closed (returns
-// the directory itself so configShadowsServer treats an unreadable dir as
-// shadowed) if the directory exists but cannot be listed.
+// Each plugin's mcp_config.json under a `plugins/` root. A folder that's there
+// but can't be listed, or holds more than MAX_MANIFEST_PATHS entries (listing
+// stops there), is returned itself, which configShadowsServer counts as
+// naming anything.
 function pluginMcpConfigs(pluginsDir: string): string[] {
-  let entries: fs.Dirent[];
+  let dir: fs.Dir;
   try {
-    entries = fs.readdirSync(pluginsDir, { withFileTypes: true });
+    dir = fs.opendirSync(pluginsDir);
   } catch (e) {
     const code = (e as NodeJS.ErrnoException | undefined)?.code;
     if (code === 'ENOENT' || code === 'ENOTDIR') return [];
     return [pluginsDir];
   }
   const out: string[] = [];
-  for (const entry of entries) {
-    if (entry.isDirectory() || entry.isSymbolicLink()) {
-      out.push(path.join(pluginsDir, entry.name, 'mcp_config.json'));
+  try {
+    for (let n = 0; ; n++) {
+      const e = dir.readSync();
+      if (!e) return out;
+      if (n >= MAX_MANIFEST_PATHS) return [pluginsDir];
+      if (e.isDirectory() || e.isSymbolicLink()) out.push(path.join(pluginsDir, e.name, 'mcp_config.json'));
+    }
+  } catch {
+    return [pluginsDir];
+  } finally {
+    dir.closeSync();
+  }
+}
+
+// The folder and each one above it up to its git repository's top, both as
+// given and as the disk has it (a link to a folder inside a repository walks
+// that repository). Outside a repository, just the folder.
+function workspaceAncestors(cwd: string): string[] {
+  const walk = (start: string): string[] => {
+    const dirs: string[] = [];
+    for (let cur = start; ; cur = path.dirname(cur)) {
+      dirs.push(cur);
+      if (fs.existsSync(path.join(cur, '.git'))) return dirs;
+      if (path.dirname(cur) === cur) return [start];
+    }
+  };
+  const given = path.resolve(cwd);
+  let real = given;
+  try {
+    real = fs.realpathSync(given);
+  } catch {
+    // Not there: as given.
+  }
+  return [...new Set([...walk(given), ...walk(real)])];
+}
+
+// Where a manifest's path may point: each reading of it, relative to the
+// manifest's own folder, the folder that holds it, and the repository's top,
+// as which one agy means isn't known. null for one that can't be checked (a
+// network or device path on Windows).
+function manifestPaths(raw: string, bases: string[], home: string): string[] | null {
+  const p = raw.trim();
+  if (!p) return [];
+  const all = p === '~' ? [home] : p.startsWith('~/') ? [path.join(home, p.slice(2))] : path.isAbsolute(p) ? [p] : bases.map((b) => path.resolve(b, p));
+  return all.every((x) => isLocalPath(x)) ? [...new Set(all)] : null;
+}
+
+type ManifestScan = { manifests: Set<string>; paths: Set<string>; visits: number; scan: ConfigScan };
+const PLUGINS_JSON = /plugins[\w.-]*\.json$/i;
+
+// Whether a path is in a folder Antigravity keeps its sign-in in, as given
+// or as the disk has it.
+function inGeminiSignIn(file: string, home: string): boolean {
+  return ['antigravity-acp', 'antigravity-cli'].some((d) => {
+    const given = path.join(geminiHome(home), d);
+    let real = given;
+    try {
+      real = fs.realpathSync(given);
+    } catch {
+      // As given.
+    }
+    return [given, real].some((dir) => {
+      const rel = path.relative(dir.toLowerCase(), file.toLowerCase());
+      return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+    });
+  });
+}
+
+// One look through an agent's MCP configs (a session's start): every file
+// it reads, manifests and configs alike, goes through readScannedConfig,
+// which counts the files it opens against one budget and reads each real
+// file once. `direct`: files in the thread's folder or above it, read only
+// where they are (a link there counts as naming anything).
+const MAX_CONFIG_FILES = 512;
+const MAX_CONFIG_BYTES = 4 << 20;
+// `refused`: paths that count as naming anything without being looked at
+// (a link where a repository's folder should be).
+export type ConfigScan = { home: string; files: number; bytes: number; over: boolean; cache: Map<string, string | null | undefined>; direct: Set<string>; refused: Set<string> };
+export function newConfigScan(home: string = os.homedir()): ConfigScan {
+  return { home, files: 0, bytes: 0, over: false, cache: new Map(), direct: new Set(), refused: new Set() };
+}
+
+// A config file's text, read safely: at its real place, without following
+// a link there, only with no other hard link, and only if that place is
+// local and isn't in Antigravity's sign-in folders when the path given
+// wasn't (a link into them). Undefined when it isn't there; null for
+// anything else, which counts as naming anything, as does the scan going
+// over its budget (scan.over).
+export function readScannedConfig(file: string, scan: ConfigScan): string | null | undefined {
+  if (scan.over || scan.refused.has(file)) return null;
+  if (scan.direct.has(file)) {
+    try {
+      if (fs.lstatSync(file).isSymbolicLink()) return null;
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException | undefined)?.code;
+      return code === 'ENOENT' || code === 'ENOTDIR' ? undefined : null;
     }
   }
-  return out;
-}
-
-// Walks from `cwd` up to the repository root (the first ancestor containing
-// `.git`, inclusive). Outside a git repository, returns just `[cwd]`.
-function workspaceAncestors(cwd: string): string[] {
-  const start = path.resolve(cwd);
-  const dirs: string[] = [];
-  let cur = start;
-  for (;;) {
-    dirs.push(cur);
-    if (fs.existsSync(path.join(cur, '.git'))) return dirs;
-    const parent = path.dirname(cur);
-    if (parent === cur) return [start];
-    cur = parent;
+  let real: string;
+  try {
+    real = fs.realpathSync(file);
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException | undefined)?.code;
+    return code === 'ENOENT' || code === 'ENOTDIR' ? undefined : null;
   }
+  if (scan.cache.has(real)) return scan.cache.get(real);
+  if (++scan.files > MAX_CONFIG_FILES) {
+    scan.over = true;
+    return null;
+  }
+  let raw: string | null | undefined = null;
+  if (isLocalPath(real) && (!inGeminiSignIn(real, scan.home) || inGeminiSignIn(path.resolve(file), scan.home))) raw = readAgentConfig(real, { noFollow: true, oneLink: true });
+  if (typeof raw === 'string' && (scan.bytes += raw.length) > MAX_CONFIG_BYTES) {
+    scan.over = true;
+    raw = null;
+  }
+  scan.cache.set(real, raw);
+  return raw;
 }
 
-function resolveManifestPaths(raw: string, baseDir: string, repoRoot: string, home: string): string[] {
-  const trimmed = raw.trim();
-  if (!trimmed) return [];
-  if (trimmed === '~') return [home];
-  if (trimmed.startsWith('~/')) return [path.join(home, trimmed.slice(2))];
-  if (path.isAbsolute(trimmed)) return [trimmed];
-  const fromBase = path.resolve(baseDir, trimmed);
-  const fromRoot = path.resolve(repoRoot, trimmed);
-  return fromBase === fromRoot ? [fromBase] : [fromBase, fromRoot];
-}
-
-// Follows Antigravity's `plugins.json` (`entries` and `inherits`) to find any
-// registered plugin `mcp_config.json` files. Fails closed (returns a directory
-// or unreadable path so `configShadowsServer` treats it as shadowed) when an
-// existing `plugins.json` cannot be read, cannot be parsed, or nests too deep.
+// Follows agy's plugins.json (`entries` and `inherits`) to the plugin
+// mcp_config.json files it names. Anything it can't follow for certain gives
+// a path that counts as naming anything, so a look-alike server still asks:
+// a manifest that doesn't read or parse, nests too deep, names too much or is
+// sent to too often, names a network path, or is (or links to) a file not
+// named like a plugins manifest or one in Antigravity's sign-in folders.
+// Those are checked on the file's real place before it's opened, and it's
+// opened there without following a link, so a sign-in file is never read.
 function pluginsJsonMcpConfigs(
   filePath: string,
-  baseDir: string,
-  repoRoot: string,
+  bases: string[],
   home: string,
-  visited = new Set<string>(),
+  seen: ManifestScan,
   depth = 0,
 ): string[] {
   const failClosed = () => [path.dirname(filePath)];
-  if (depth > MAX_PLUGINS_JSON_DEPTH) return failClosed();
-  let raw: string;
+  if (++seen.visits > MAX_MANIFEST_VISITS || depth > MAX_PLUGINS_JSON_DEPTH) return failClosed();
+  let real: string;
   try {
-    raw = fs.readFileSync(filePath, 'utf8');
+    real = fs.realpathSync(filePath);
   } catch (e) {
     const code = (e as NodeJS.ErrnoException | undefined)?.code;
-    if (code === 'ENOENT' || code === 'ENOTDIR') return [];
-    return [filePath];
+    return code === 'ENOENT' || code === 'ENOTDIR' ? [] : failClosed();
   }
+  if (seen.manifests.has(real)) return [];
+  seen.manifests.add(real);
+  if (!PLUGINS_JSON.test(path.basename(filePath)) || !PLUGINS_JSON.test(path.basename(real)) || inGeminiSignIn(real, home)) return failClosed();
+  const raw = readScannedConfig(real, seen.scan);
+  if (raw === undefined) return [];
+  if (raw === null) return [filePath];
   if (!raw.trim()) return [];
-  let key = path.resolve(filePath);
-  try {
-    key = fs.realpathSync(filePath);
-  } catch {
-    // Keep the resolved path when realpath fails.
-  }
-  if (visited.has(key)) return [];
-  visited.add(key);
-
   let doc: unknown;
   try {
     doc = JSON.parse(raw);
   } catch {
     return failClosed();
   }
-  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return failClosed();
-  const obj = doc as { entries?: unknown; inherits?: unknown };
+  if (!isPlainObject(doc)) return failClosed();
   const out: string[] = [];
-
-  if (obj.entries !== undefined) {
-    if (!Array.isArray(obj.entries)) return failClosed();
-    for (const item of obj.entries) {
-      if (!item || typeof item !== 'object' || Array.isArray(item)) return failClosed();
-      const rec = item as { path?: unknown; include_only?: unknown };
-      if (typeof rec.path !== 'string' || !rec.path.trim()) return failClosed();
-      for (const dir of resolveManifestPaths(rec.path, baseDir, repoRoot, home)) {
-        out.push(path.join(dir, 'mcp_config.json'), ...pluginMcpConfigs(dir));
-        if (Array.isArray(rec.include_only)) {
-          for (const sub of rec.include_only) {
-            if (typeof sub === 'string' && sub.trim()) out.push(path.join(dir, sub.trim(), 'mcp_config.json'));
-          }
-        }
+  const list = (v: unknown): Record<string, unknown>[] | null => {
+    if (v === undefined) return [];
+    if (!Array.isArray(v) || !v.every((x) => isPlainObject(x) && typeof x.path === 'string' && x.path.trim())) return null;
+    return v as Record<string, unknown>[];
+  };
+  const entries = list(doc.entries);
+  const inherits = list(doc.inherits);
+  if (!entries || !inherits) return failClosed();
+  // Each place named once, however often it's named; too many in all fails.
+  const name = (p: string): boolean => {
+    if (seen.paths.has(p)) return false;
+    seen.paths.add(p);
+    return true;
+  };
+  for (const rec of entries) {
+    const dirs = manifestPaths(rec.path as string, bases, home);
+    if (!dirs) return failClosed();
+    const only = rec.include_only;
+    if (only !== undefined && (!Array.isArray(only) || only.length > MAX_MANIFEST_PATHS)) return failClosed();
+    for (const dir of dirs) {
+      if (name(dir)) out.push(path.join(dir, 'mcp_config.json'), ...pluginMcpConfigs(dir));
+      for (const sub of only ?? []) {
+        if (typeof sub !== 'string') return failClosed();
+        if (!sub.trim()) continue;
+        const file = path.join(dir, sub.trim(), 'mcp_config.json');
+        if (name(file)) out.push(file);
       }
+      if (seen.paths.size > MAX_MANIFEST_PATHS) return failClosed();
     }
   }
-
-  if (obj.inherits !== undefined) {
-    if (!Array.isArray(obj.inherits)) return failClosed();
-    for (const item of obj.inherits) {
-      if (!item || typeof item !== 'object' || Array.isArray(item)) return failClosed();
-      const rec = item as { path?: unknown };
-      if (typeof rec.path !== 'string' || !rec.path.trim()) return failClosed();
-      for (const parentFile of resolveManifestPaths(rec.path, baseDir, repoRoot, home)) {
-        out.push(...pluginsJsonMcpConfigs(parentFile, path.dirname(parentFile), repoRoot, home, visited, depth + 1));
-      }
+  for (const rec of inherits) {
+    const files = manifestPaths(rec.path as string, bases, home);
+    if (!files) return failClosed();
+    for (const file of files) {
+      name(file);
+      if (seen.paths.size > MAX_MANIFEST_PATHS || seen.visits >= MAX_MANIFEST_VISITS) return failClosed();
+      out.push(...pluginsJsonMcpConfigs(file, [path.dirname(file), ...bases.slice(1)], home, seen, depth + 1));
     }
   }
-
   return out;
+}
+
+// Whether anything is at a path, a broken link included. One that can't be
+// looked at counts.
+function lexists(p: string): boolean {
+  try {
+    fs.lstatSync(p);
+    return true;
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException | undefined)?.code;
+    return code !== 'ENOENT' && code !== 'ENOTDIR';
+  }
+}
+
+// Of the installs found, in order, the first signed in, else the first.
+export function firstSignedIn(found: string[], signedIn: (file: string) => boolean): string | undefined {
+  return found.find(signedIn) ?? found[0];
 }
 
 const ANTIGRAVITY: AcpAgent = {
@@ -584,28 +706,45 @@ const ANTIGRAVITY: AcpAgent = {
   accountId: 'antigravity-main',
   title: 'Gemini',
   configDir: (home) => path.join(geminiHome(home), 'antigravity-acp'),
-  // Its sign-in, kept as a file (AGY_ACP_FORCE_FILE_STORAGE) for the PAR
-  // server; `agy` keeps its OAuth token in the OS keyring (which Threadbear
-  // never reads), so `cache/onboarding.json` (written once onboarding
-  // completes, never opened) gates initial discovery like Cursor's
-  // cli-config.json, while live sign-outs (`/logout`) are caught by
-  // SignInState when `agy` refuses auth on a turn or `agy usage --json`.
+  // Only whether a file exists, never opened: the .par's sign-in, kept as a
+  // file (AGY_ACP_FORCE_FILE_STORAGE), or for `agy`, which keeps its token in
+  // the Keychain, the file it writes once it's set up. A sign-out after that
+  // shows when a turn or `agy usage --json` is refused (sign-in-state.ts).
   loggedIn: (home, binary) => {
     const cli = path.join(geminiHome(home), 'antigravity-cli', 'cache', 'onboarding.json');
     const par = path.join(geminiHome(home), 'antigravity-acp', 'acp_token.json');
     if (binary) return fs.existsSync(isAntigravityCli(binary) ? cli : par);
     return fs.existsSync(par) || fs.existsSync(cli);
   },
+  // Where it really is once checked, so what runs is the file checked, not
+  // whatever a link points at by then. An `agy` not signed in yet doesn't
+  // hide a .par that is. On a Mac each must be Google's (isGoogleSigned);
+  // elsewhere nothing says whose a file is, so an `agy` is only taken from
+  // where Google's installer puts it, never from any folder on the PATH.
   findBinary({ explicit, home, pathEnv }) {
-    if (explicit) return path.isAbsolute(explicit) && isAntigravityBinary(explicit) ? explicit : undefined;
-    for (const candidate of [path.join(home, '.local', 'bin', 'agy'), onPath('agy', pathEnv)]) {
-      if (candidate && isAntigravityBinary(candidate)) return candidate;
-    }
-    const found = onPath('agy_acp_server.par', pathEnv);
-    return found && isAntigravityBinary(found) ? found : undefined;
+    const checked = (file: string | undefined): string | undefined => {
+      if (!file) return undefined;
+      let real: string;
+      try {
+        real = fs.realpathSync(file);
+      } catch {
+        return undefined;
+      }
+      return isAntigravityBinary(real) ? real : undefined;
+    };
+    if (explicit) return path.isAbsolute(explicit) ? checked(explicit) : undefined;
+    const found = [
+      checked(path.join(home, '.local', 'bin', 'agy')),
+      process.platform === 'darwin' ? checked(onPath('agy', pathEnv)) : undefined,
+      // A .par on the PATH that's really an `agy` isn't taken (off a Mac
+      // that would be any file of that name).
+      ((f) => (f && !isAntigravityCli(f) ? f : undefined))(checked(onPath('agy_acp_server.par', pathEnv))),
+    ].filter((f): f is string => f !== undefined);
+    return firstSignedIn(found, (f) => ANTIGRAVITY.loggedIn(home, f));
   },
   args: (run) => (run?.binary && isAntigravityCli(run.binary) ? ['acp'] : []),
-  // Google's download has no updater: a new version is a new download.
+  // `agy` updates itself; the .par has no updater (a new version is a new
+  // download). Either way Update does nothing here.
   updateArgs: [],
   // A key in the runner's environment would be used instead of the Google
   // sign-in, so they're taken out. The harness is the one beside the PAR server.
@@ -630,28 +769,51 @@ const ANTIGRAVITY: AcpAgent = {
   readsInFolderGoAhead: ANTIGRAVITY_READ_KEYS,
   takesMcpServers: true,
   trustsRunnerMcp: true,
-  mcpConfigFiles: (home, cwd) => {
+  mcpConfigFiles: (home, cwd, scan = newConfigScan(home)) => {
     const gHome = geminiHome(home);
-    const globalConfigDir = path.join(gHome, 'config');
+    const config = path.join(gHome, 'config');
+    // Your own config, plugin manifests followed (pluginsJsonMcpConfigs).
     const files: string[] = [
-      path.join(globalConfigDir, 'mcp_config.json'),
-      ...pluginMcpConfigs(path.join(globalConfigDir, 'plugins')),
-      ...pluginsJsonMcpConfigs(path.join(globalConfigDir, 'plugins.json'), globalConfigDir, globalConfigDir, home),
+      path.join(config, 'mcp_config.json'),
+      ...pluginMcpConfigs(path.join(config, 'plugins')),
+      ...pluginsJsonMcpConfigs(path.join(config, 'plugins.json'), [config, gHome], home, { manifests: new Set(), paths: new Set(), visits: 0, scan }),
       path.join(gHome, 'antigravity', 'mcp_config.json'),
       path.join(gHome, 'antigravity-acp', 'settings.json'),
       path.join(gHome, 'settings.json'),
-      path.join(cwd, '.gemini', 'settings.json'),
     ];
-    const ancestors = workspaceAncestors(cwd);
-    const repoRoot = ancestors[ancestors.length - 1] ?? path.resolve(cwd);
-    for (const dir of ancestors) {
+    // A repository's: only its mcp_config.json files, each read where it
+    // is. Its plugins (a plugins folder or plugins.json) aren't followed:
+    // any there counts as naming anything, so Threadbear's own tools ask.
+    // Each folder is looked at itself before anything in it: one that's a
+    // link (to anywhere, a network share included) isn't gone into and
+    // counts as naming anything.
+    const direct = (f: string) => {
+      scan.direct.add(f);
+      files.push(f);
+    };
+    const refuse = (p: string) => {
+      scan.refused.add(p);
+      files.push(p);
+    };
+    const folder = (root: string): boolean => {
+      let st: fs.Stats;
+      try {
+        st = fs.lstatSync(root);
+      } catch (e) {
+        const code = (e as NodeJS.ErrnoException | undefined)?.code;
+        if (code !== 'ENOENT' && code !== 'ENOTDIR') refuse(root);
+        return false;
+      }
+      if (st.isSymbolicLink()) refuse(root);
+      return st.isDirectory();
+    };
+    if (folder(path.join(cwd, '.gemini'))) direct(path.join(cwd, '.gemini', 'settings.json'));
+    for (const dir of workspaceAncestors(cwd)) {
       for (const dotDir of AGY_WORKSPACE_ROOTS) {
         const root = path.join(dir, dotDir);
-        files.push(
-          path.join(root, 'mcp_config.json'),
-          ...pluginMcpConfigs(path.join(root, 'plugins')),
-          ...pluginsJsonMcpConfigs(path.join(root, 'plugins.json'), dir, repoRoot, home),
-        );
+        if (!folder(root)) continue;
+        direct(path.join(root, 'mcp_config.json'));
+        if (['plugins', 'plugins.json'].some((n) => lexists(path.join(root, n)))) files.push(root);
       }
     }
     return [...new Set(files)];
@@ -663,17 +825,18 @@ const ANTIGRAVITY: AcpAgent = {
   },
   // An MCP tool's request says its server and tool in _meta.mcp (1.4.5), or in
   // call_mcp_tool's rawInput ({ ServerName, ToolName }) on `agy acp` (1.5.x).
+  // Both, and they disagree: neither is believed. A frame named
+  // call_mcp_tool without a whole wrapper isn't believed either, whatever
+  // its _meta says.
   mcpToolName(call) {
-    const meta = (call as { _meta?: unknown })._meta;
-    if (meta && typeof meta === 'object') {
-      const m = meta as Record<string, unknown>;
-      const mcp = m.mcp as Record<string, unknown> | undefined;
-      if (m.is_mcp_tool_call === true && mcp && typeof mcp.server === 'string' && typeof mcp.tool === 'string' && mcp.server.trim() && mcp.tool.trim()) {
-        return `${mcp.server}__${mcp.tool}`;
-      }
-    }
-    const wrapped = antigravityMcpCall(call);
-    return wrapped ? `${wrapped.server}__${wrapped.tool}` : undefined;
+    const raw = (call as { _meta?: unknown })._meta;
+    const m = isPlainObject(raw) ? raw : {};
+    const mcp = isPlainObject(m.mcp) ? m.mcp : undefined;
+    const meta = m.is_mcp_tool_call === true && typeof mcp?.server === 'string' && typeof mcp.tool === 'string' && mcp.server.trim() && mcp.tool.trim() ? `${mcp.server}__${mcp.tool}` : undefined;
+    const c = antigravityMcpCall(call);
+    const wrapped = c ? `${c.server}__${c.tool}` : undefined;
+    if (!c && call.name === 'call_mcp_tool') return undefined;
+    return meta && wrapped && meta !== wrapped ? undefined : meta ?? wrapped;
   },
 };
 

@@ -4,7 +4,8 @@
 import type { Account, EffortLevel, ModelChoice, Provider, UsageWindow } from '../protocol.ts';
 import { ErrorCode, RpcError } from '../protocol.ts';
 import { stripModelSuffix } from '../accounts.ts';
-import { accountRoom, MIN_ROOM_PERCENT } from '../usage.ts';
+import { MIN_ROOM_PERCENT } from '../usage.ts';
+import { loginOk } from '../pools.ts';
 
 // Routing can stop before creating a thread so the caller can wait for
 // just the catalogs it needs, then re-evaluate the pick.
@@ -59,11 +60,10 @@ export function isExhaustedModelWindow(window: UsageWindow, now: number): boolea
 
 export type AntigravityModelGroup = 'gemini' | 'claude_gpt';
 
-// Antigravity CLI (`agy`) exposes two quota groups on one login:
-// Gemini Models (Weekly / 5-hour) and Claude and GPT models (Weekly Claude
-// and GPT / 5-hour Claude and GPT).
-export function antigravityModelGroup(account: Account, model: string): AntigravityModelGroup | undefined {
-  if (account.provider !== 'antigravity') return undefined;
+// Which of Antigravity's two quota groups a model id or title is in:
+// Gemini Models (Weekly / 5-hour) or Claude and GPT models (Weekly Claude and
+// GPT / 5-hour Claude and GPT).
+function groupOf(account: Account, model: string): AntigravityModelGroup | undefined {
   const row = modelRow(account, model);
   const id = stripModelSuffix(row?.model ?? model).toLowerCase();
   const title = (row?.title ?? '').toLowerCase();
@@ -72,6 +72,20 @@ export function antigravityModelGroup(account: Account, model: string): Antigrav
   return undefined;
 }
 
+// Whether this Antigravity login runs models from both groups: `agy` does;
+// the older agy_acp_server.par only Gemini, though its usage lists both. Not
+// known until its model list is, and until then it's taken as one group: a
+// login held out whole, as before, rather than a Claude thread sent to a
+// group nobody knows it has.
+export function antigravityRunsBothGroups(account: Account): boolean {
+  return account.provider === 'antigravity' && Boolean(account.models?.some((m) => groupOf(account, m.id) === 'claude_gpt'));
+}
+
+// The group a model's turns spend, on a login that runs both; undefined
+// anywhere else, where the login's own windows are the model's.
+export function antigravityModelGroup(account: Account, model: string | undefined): AntigravityModelGroup | undefined {
+  return model && antigravityRunsBothGroups(account) ? groupOf(account, model) : undefined;
+}
 export function antigravityGroupWindows(account: Account, group: AntigravityModelGroup): UsageWindow[] {
   const windows = account.usage?.windows ?? [];
   if (group === 'gemini') return windows.filter((w) => w.kind === 'weekly' || w.kind === 'five_hour');
@@ -82,58 +96,33 @@ function windowExhaustedAt(w: UsageWindow, now: number): boolean {
   return w.remainingPercent < MIN_ROOM_PERCENT && !(w.resetsAt && Date.parse(w.resetsAt) <= now);
 }
 
-// Whether Antigravity's OTHER quota group (Gemini vs Claude/GPT) is offered by
-// this login and currently has room, so a mid-turn usageLimit in `group` should
-// only exhaust `group` instead of blocking the entire login.
-export function antigravityOtherGroupRunnable(account: Account, group: AntigravityModelGroup, now: number): boolean {
-  if (account.provider !== 'antigravity') return false;
-  const other: AntigravityModelGroup = group === 'gemini' ? 'claude_gpt' : 'gemini';
-  // PAR only serves Gemini models: never treat Claude/GPT as runnable when the
-  // account's published catalog contains no Claude/GPT models.
-  if (other === 'claude_gpt' && account.models !== undefined && !account.models.some((m) => antigravityModelGroup(account, m.id) === 'claude_gpt')) {
-    return false;
-  }
-  const windows = antigravityGroupWindows(account, other);
-  return windows.length > 0 && windows.every((w) => !windowExhaustedAt(w, now));
+// The login as a turn on `model` sees it. On a login running both groups,
+// that's its model's group's windows as the login's own weekly and 5-hour
+// ones, so loginOk, backAt, roomWait and the pickers judge it, and say when
+// it's back, by that group alone. A block stays: the reading says one only
+// when every group is out, and a turn that ran the login dry holds it whole.
+export function viewForModel(account: Account, model: string | undefined): Account {
+  const group = antigravityModelGroup(account, model);
+  if (!group || !account.usage) return account;
+  const windows = antigravityGroupWindows(account, group).map((w): UsageWindow => ({ ...w, kind: w.kind === 'weekly' || w.kind === 'weekly_model' || /^weekly\b/i.test(w.title) ? 'weekly' : 'five_hour' }));
+  return { ...account, usage: { ...account.usage, windows } };
 }
 
-// When a reading carries both Antigravity quota groups (Gemini and Claude/GPT),
-// returns the better of the two groups' rooms so a recovery in either group
-// lifts a whole-login ranDry block.
+// A reading's room on a login running both groups: the better group's, so
+// either coming back counts the login back.
 export function antigravityBestGroupRoom(windows: UsageWindow[]): number | undefined {
   const gemini = windows.filter((w) => w.kind === 'weekly' || w.kind === 'five_hour');
   const claude = windows.filter((w) => /^(?:weekly|5-hour)\s+claude\b/i.test(w.title));
   if (!gemini.length || !claude.length) return undefined;
-  return Math.max(
-    Math.min(...gemini.map((w) => w.remainingPercent)),
-    Math.min(...claude.map((w) => w.remainingPercent)),
-  );
-}
-
-// Effective room for a specific model on an account: on Antigravity, uses the
-// model's own quota group (Gemini vs Claude and GPT) so exhausting one group
-// never misreports room for the other.
-export function accountRoomForModel(account: Account, model: string | undefined, now: number): number | undefined {
-  if (account.provider === 'antigravity' && model) {
-    const group = antigravityModelGroup(account, model);
-    if (group) {
-      const windows = antigravityGroupWindows(account, group);
-      if (!windows.length) return undefined;
-      return Math.min(...windows.map((w) => (w.resetsAt && Date.parse(w.resetsAt) <= now ? 100 : w.remainingPercent)));
-    }
-  }
-  return accountRoom(account);
+  return Math.max(Math.min(...gemini.map((w) => w.remainingPercent)), Math.min(...claude.map((w) => w.remainingPercent)));
 }
 
 // Claude reports these separate weekly quotas by family, not by picker ID;
-// Antigravity CLI reports separate 5-hour and weekly quotas for Gemini vs
-// Claude and GPT models.
+// an `agy` login, a weekly and a 5-hour one per group.
 export function exhaustedModelWindow(account: Account, model: string, now: number): UsageWindow | undefined {
-  if (account.provider === 'antigravity') {
-    const group = antigravityModelGroup(account, model);
-    if (!group) return undefined;
+  const group = antigravityModelGroup(account, model);
+  if (group) {
     const dry = antigravityGroupWindows(account, group).filter((w) => windowExhaustedAt(w, now));
-    if (!dry.length) return undefined;
     return dry.sort((a, b) => (Date.parse(b.resetsAt ?? '') || 0) - (Date.parse(a.resetsAt ?? '') || 0))[0];
   }
   if (account.provider !== 'claude') return undefined;
@@ -143,19 +132,10 @@ export function exhaustedModelWindow(account: Account, model: string, now: numbe
   return account.usage?.windows.find((w) => w.title.toLowerCase() === `weekly ${family}` && isExhaustedModelWindow(w, now));
 }
 
-// Whether a login can run a turn with `model` right now. On Antigravity, a
-// model in one quota group (e.g. Claude Sonnet) stays runnable while only the
-// other group (Gemini) is at its limit, and stops when its own group is dry.
-// Other providers keep the standard login-level room check (Claude handles its
-// separate model windows via exhaustedModelWindow + scheduleFallbackModel).
-export function modelLoginOk(account: Account, model: string | undefined, now: number): boolean {
-  if (account.usage?.blocked || account.signedOut || account.planEnded) return false;
-  if (account.provider === 'antigravity' && model && antigravityModelGroup(account, model)) {
-    const room = accountRoomForModel(account, model, now);
-    return room === undefined || room >= MIN_ROOM_PERCENT;
-  }
-  const room = accountRoom(account);
-  return room === undefined || room >= MIN_ROOM_PERCENT;
+// Whether a login can run a turn on `model` now: loginOk as that model's
+// turns see it (viewForModel).
+export function modelLoginOk(account: Account, model: string | undefined): boolean {
+  return loginOk(viewForModel(account, model));
 }
 
 export function modelTitle(account: Account, model: string): string {

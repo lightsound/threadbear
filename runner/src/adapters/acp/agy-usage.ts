@@ -20,6 +20,10 @@
 // threads never use) are kept as extra windows that never decide it: its week
 // as a model's own week, with a meter of its own like Claude's Weekly Fable,
 // and its 5 hours as a quiet line.
+//
+// The `agy` CLI (1.5.x) runs Claude models too, and says the same with
+// `agy usage --json` (parseAgyCliUsage), where each group decides the room of
+// its own models (runner/models.ts).
 import type { UsageWindow } from '../../protocol.ts';
 import type { AdapterOutput } from '../types.ts';
 
@@ -99,13 +103,11 @@ function groupsToUsage(groups: UsageGroup[], multiGroup = false): AgyUsage | und
     const isDry = (g: UsageGroup) => g.windows.some((w) => w.remaining < 1);
     const isOpen = (g: UsageGroup) => g.windows.length === 2 && g.windows.every((w) => w.remaining >= 1);
     if (active.every(isDry)) {
-      const resets = active.map(groupResetMs);
-      if (resets.every((t): t is number => t !== undefined)) {
-        // Unblock as soon as the earliest dry group resets, rather than
-        // waiting for every group via UsageStore's Math.max over deciding windows.
-        return { windows, blocked: true, blockedUntil: Math.min(...resets), aside: windows.map((w) => w.title) };
-      }
-      return { windows, blocked: true, ...aside };
+      // Back when the first group that says when resets: one that doesn't
+      // say can't hold back one that does (UsageStore would take the latest
+      // of the deciding windows instead, so none decide).
+      const resets = active.map(groupResetMs).filter((t): t is number => t !== undefined);
+      return { windows, blocked: true, ...(resets.length ? { blockedUntil: Math.min(...resets) } : {}), aside: windows.map((w) => w.title) };
     }
     if (active.some(isOpen)) return { windows, blocked: false, ...aside };
     return { windows, ...aside };
@@ -149,9 +151,10 @@ export function parseAgyUsage(text: string): AgyUsage | undefined {
   return groupsToUsage(groups);
 }
 
-// `agy usage --json` (Antigravity CLI 1.5.x): structured groups and buckets,
-// with remaining_fraction in [0, 1] and ISO reset_time (1970-01-01T00:00:00Z
-// when a bucket has not been touched yet, which is omitted).
+// `agy usage --json` (1.5.27, 8 Dec 2026): command.data.groups, each with
+// buckets { id, window: "weekly" | "5h", remaining_fraction (0 to 1),
+// reset_time }. A bucket not used yet has no reset_time, or
+// 1970-01-01T00:00:00Z: either way it has none.
 export function parseAgyCliUsage(text: string): AgyUsage | undefined {
   if (typeof text !== 'string' || !text.trim()) return undefined;
   let parsed: unknown;
@@ -179,7 +182,8 @@ export function parseAgyCliUsage(text: string): AgyUsage | undefined {
       if (!span || windows.some((x) => x.span === span)) continue;
       const frac = bucket.remaining_fraction;
       if (typeof frac !== 'number' || !Number.isFinite(frac) || frac < 0 || frac > 1) continue;
-      const remaining = Math.round(frac * 1000) / 10;
+      // Down, never up: 0.96% left mustn't read as the 1% a turn needs.
+      const remaining = Math.floor(frac * 1000) / 10;
       let resetsAt: string | undefined;
       if (typeof bucket.reset_time === 'string' && bucket.reset_time.trim()) {
         const ms = Date.parse(bucket.reset_time);
@@ -208,6 +212,11 @@ export function agyLimits(text: string, session: unknown): Extract<AdapterOutput
   if (!read) return undefined;
   const plan = agyPlan(session);
   return { kind: 'limits', windows: read.windows, ...(read.blocked !== undefined ? { blocked: read.blocked } : {}), ...(plan ? { plan } : {}), ...(read.aside ? { aside: read.aside } : {}) };
+}
+
+// What `agy usage --json` says when its Google sign-in is gone.
+export function isAgyAuthError(text: string): boolean {
+  return /\b(?:not logged in(?:to)?|sign in required|unauthenticated|authentication required|auth(?:entication)? failed)\b/i.test(text);
 }
 
 export function agyCliLimits(text: string, plan?: string): Extract<AdapterOutput, { kind: 'limits' }> | undefined {
