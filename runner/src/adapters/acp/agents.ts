@@ -1329,12 +1329,18 @@ async function readDevinTextAsync(filePath: string): Promise<string | null | und
   }
 }
 
+function isWithinRealDir(childReal: string, parentReal: string): boolean {
+  const rel = path.relative(parentReal, childReal);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
 // Walks ancestor directories from both `path.resolve(cwd)` and `realpathSync(cwd)`
 // so symlinked workspaces still find parent `.devin`/`.cognition`/`.agents`, and
 // recognizes `home` whether given through a symlink or its real path.
 function devinAncestors(cwd: string, home: string): {
   aboveHome: string[];
   allUpToHome: string[];
+  allToRoot: string[];
   homeSet: Set<string>;
   top: string;
   realCwd: string;
@@ -1346,18 +1352,28 @@ function devinAncestors(cwd: string, home: string): {
   const realCwd = devinRealOrResolved(cwd);
   const aboveHome: string[] = [];
   const allUpToHome: string[] = [];
+  const allToRoot: string[] = [];
   const seenAbove = new Set<string>();
   const seenAll = new Set<string>();
+  const seenRoot = new Set<string>();
   for (const start of new Set([givenCwd, realCwd])) {
+    let hitHome = false;
     for (let dir = start; ; dir = path.dirname(dir)) {
-      if (!seenAll.has(dir)) {
-        seenAll.add(dir);
-        allUpToHome.push(dir);
+      if (!seenRoot.has(dir)) {
+        seenRoot.add(dir);
+        allToRoot.push(dir);
       }
-      if (homeSet.has(dir)) break;
-      if (!seenAbove.has(dir)) {
-        seenAbove.add(dir);
-        aboveHome.push(dir);
+      if (!hitHome) {
+        if (!seenAll.has(dir)) {
+          seenAll.add(dir);
+          allUpToHome.push(dir);
+        }
+        if (homeSet.has(dir)) {
+          hitHome = true;
+        } else if (!seenAbove.has(dir)) {
+          seenAbove.add(dir);
+          aboveHome.push(dir);
+        }
       }
       if (path.dirname(dir) === dir) break;
     }
@@ -1367,28 +1383,56 @@ function devinAncestors(cwd: string, home: string): {
       seenAll.add(h);
       allUpToHome.push(h);
     }
+    if (!seenRoot.has(h)) {
+      seenRoot.add(h);
+      allToRoot.push(h);
+    }
   }
-  return { aboveHome, allUpToHome, homeSet, top: topReal, realCwd };
+  return { aboveHome, allUpToHome, allToRoot, homeSet, top: topReal, realCwd };
 }
 
-function devinXdgBases(home: string, cwd: string, env: NodeJS.ProcessEnv = process.env): { top: string; cfgBase: string; dataBase: string } {
+// Resolves an environment path variable covering both Rust PathBuf's literal
+// relative interpretation (including literal `~/...` under cwd) and tilde
+// expansion when applicable.
+function resolveDevinEnvPathCandidates(raw: string | undefined, cwd: string, topReal: string): string[] {
+  const v = raw?.trim();
+  if (!v) return [];
+  if (path.isAbsolute(v)) return [v];
+  const baseCwd = devinRealOrResolved(cwd);
+  const out = [path.resolve(baseCwd, v)];
+  if (v === '~' || v.startsWith('~/')) {
+    out.push(expandTildePath(v, topReal));
+  }
+  return [...new Set(out)];
+}
+
+function devinXdgBases(home: string, cwd: string, env: NodeJS.ProcessEnv = process.env): {
+  top: string;
+  cfgBases: string[];
+  dataBases: string[];
+} {
   const top = path.resolve(home);
   const topReal = devinRealOrResolved(home);
   const envHomeRaw = env.HOME?.trim() || os.homedir();
   const envHome = path.resolve(envHomeRaw);
   const envHomeReal = devinRealOrResolved(envHomeRaw);
   const useEnvXdg = top === envHome || topReal === envHomeReal;
-  const baseCwd = devinRealOrResolved(cwd);
-  const resolveXdg = (raw: string | undefined, fallback: string): string => {
+  const defaultCfg = path.join(topReal, '.config');
+  const defaultData = path.join(topReal, '.local', 'share');
+
+  const resolveBases = (raw: string | undefined, fallback: string): string[] => {
     const v = raw?.trim();
-    if (!v) return fallback;
-    const expanded = expandTildePath(v, topReal);
-    return path.isAbsolute(expanded) ? expanded : path.resolve(baseCwd, expanded);
+    if (!v) return [fallback];
+    if (path.isAbsolute(v)) return [v];
+    // Relative XDG_* (including literal `~/...`): include both cwd-relative
+    // resolution and the default XDG fallback (per XDG spec ignoring relative values).
+    return [...new Set([...resolveDevinEnvPathCandidates(v, cwd, topReal), fallback])];
   };
+
   return {
     top: topReal,
-    cfgBase: resolveXdg(useEnvXdg ? env.XDG_CONFIG_HOME : undefined, path.join(topReal, '.config')),
-    dataBase: resolveXdg(useEnvXdg ? env.XDG_DATA_HOME : undefined, path.join(topReal, '.local', 'share')),
+    cfgBases: resolveBases(useEnvXdg ? env.XDG_CONFIG_HOME : undefined, defaultCfg),
+    dataBases: resolveBases(useEnvXdg ? env.XDG_DATA_HOME : undefined, defaultData),
   };
 }
 
@@ -1401,6 +1445,8 @@ const DEVIN_HOME_CLI_CONFIG_FILES = [
   'config.local.json',
   'hooks.json',
   'hooks.local.json',
+  'hooks.v1.json',
+  'hooks.v1.local.json',
   'mcp_config.json',
   'mcp_config.local.json',
 ];
@@ -1487,16 +1533,25 @@ function collectLocalPluginPathsFromJson(obj: unknown, home: string, out: string
   }
 }
 
-function devinPluginBases(dataBase: string): string[] {
-  return [
-    path.join(dataBase, 'devin', 'cli', 'plugins'),
-    path.join(dataBase, 'devin', 'cli', 'plugins_cache'),
-    path.join(dataBase, 'cognition', 'cli', 'plugins'),
-    path.join(dataBase, 'cognition', 'cli', 'plugins_cache'),
-  ];
+const DEVIN_PLUGIN_DECLARATION_KEYS = ['requiredPlugins', 'optionalPlugins', 'required_plugins', 'optional_plugins', 'plugins'] as const;
+
+function devinPluginBases(dataBases: string[]): string[] {
+  const out: string[] = [];
+  for (const dataBase of dataBases) {
+    out.push(
+      path.join(dataBase, 'devin', 'cli', 'plugins'),
+      path.join(dataBase, 'devin', 'cli', 'plugins_cache'),
+      path.join(dataBase, 'cognition', 'cli', 'plugins'),
+      path.join(dataBase, 'cognition', 'cli', 'plugins_cache'),
+    );
+  }
+  return [...new Set(out)];
 }
 
-const DEVIN_THIRD_PARTY_MCP_FILES: Record<string, (dirs: string[], home: string, cfgBase: string) => string[]> = {
+const DEVIN_THIRD_PARTY_MCP_FILES: Record<
+  string,
+  (dirs: string[], home: string, cfgBases: string[], cwd: string, env: NodeJS.ProcessEnv) => string[]
+> = {
   claude: (dirs, h) => [
     ...dirs.flatMap((d) => [path.join(d, '.mcp.json'), path.join(d, '.claude', 'settings.json'), path.join(d, '.claude', 'settings.local.json')]),
     path.join(h, '.claude.json'),
@@ -1513,47 +1568,64 @@ const DEVIN_THIRD_PARTY_MCP_FILES: Record<string, (dirs: string[], home: string,
     path.join(h, '.codeium', 'windsurf-next', 'mcp_config.json'),
     path.join(h, '.codeium', 'windsurf-insiders', 'mcp_config.json'),
   ],
-  copilot: (dirs, h) => [
+  copilot: (dirs, h, _cfgBases, cwd, env) => [
     ...dirs.flatMap((d) => [path.join(d, '.vscode', 'mcp.json'), path.join(d, '.github', 'mcp.json')]),
     path.join(h, '.copilot', 'mcp-config.json'),
+    ...resolveDevinEnvPathCandidates(env.COPILOT_HOME, cwd, h).flatMap((base) => [
+      path.join(base, 'mcp-config.json'),
+      path.join(base, 'mcp.json'),
+    ]),
   ],
-  codex: (dirs, h) => [
+  codex: (dirs, h, _cfgBases, cwd, env) => [
     ...dirs.map((d) => path.join(d, '.codex', 'config.toml')),
     path.join(h, '.codex', 'config.toml'),
+    ...resolveDevinEnvPathCandidates(env.CODEX_HOME, cwd, h).map((base) => path.join(base, 'config.toml')),
   ],
   kiro: (dirs, h) => [
     ...dirs.map((d) => path.join(d, '.kiro', 'settings', 'mcp.json')),
     path.join(h, '.kiro', 'settings', 'mcp.json'),
   ],
-  opencode: (dirs, h, cfgBase) => [
+  opencode: (dirs, h, cfgBases) => [
     ...dirs.flatMap((d) => [path.join(d, 'opencode.json'), path.join(d, 'opencode.jsonc')]),
-    path.join(cfgBase, 'opencode', 'opencode.json'),
-    path.join(cfgBase, 'opencode', 'opencode.jsonc'),
+    ...cfgBases.flatMap((cb) => [path.join(cb, 'opencode', 'opencode.json'), path.join(cb, 'opencode', 'opencode.jsonc')]),
     path.join(h, '.config', 'opencode', 'opencode.json'),
   ],
-  zed: (dirs, _h, cfgBase) => [
+  zed: (dirs, _h, cfgBases) => [
     ...dirs.map((d) => path.join(d, '.zed', 'settings.json')),
-    path.join(cfgBase, 'zed', 'settings.json'),
+    ...cfgBases.map((cb) => path.join(cb, 'zed', 'settings.json')),
   ],
 };
 
-function extractRequiredPluginPaths(
+// Extracts local plugin directories declared in project config or plugin
+// manifests. Confines every resolved path strictly inside `confineDir` so
+// untrusted repos cannot point `requiredPlugins` / `optionalPlugins` at `~`,
+// `/`, or arbitrary parent directories (failing closed instead).
+function extractDeclaredPluginPaths(
   rawPlugins: unknown,
-  projectDir: string,
-  home: string,
+  baseDir: string,
+  confineDir: string,
   out: string[],
 ): boolean {
   if (rawPlugins === undefined || rawPlugins === null) return true;
   if (!Array.isArray(rawPlugins)) return false;
+  const confineReal = devinRealOrResolved(confineDir);
+  const addLocal = (rawPath: string): boolean => {
+    const s = rawPath.trim();
+    if (!s || s === '~' || s.startsWith('~/')) return false;
+    const candidate = path.isAbsolute(s) ? s : path.resolve(baseDir, s);
+    const resolvedReal = devinRealOrResolved(candidate);
+    if (!isWithinRealDir(resolvedReal, confineReal)) return false;
+    out.push(candidate);
+    return true;
+  };
   for (const item of rawPlugins) {
     if (typeof item === 'string') {
       const s = item.trim();
       if (!s) continue;
-      if (s.startsWith('./') || s.startsWith('../') || s.startsWith('/') || s === '~' || s.startsWith('~/')) {
-        const expanded = expandTildePath(s, home);
-        out.push(path.isAbsolute(expanded) ? expanded : path.resolve(projectDir, expanded));
+      if (s.startsWith('./') || s.startsWith('../') || s.startsWith('/')) {
+        if (!addLocal(s)) return false;
       } else {
-        // Remote plugin spec (e.g. "owner/repo" or git URL): cannot scan ahead of fetch -> fail closed.
+        // Remote plugin spec (e.g. "owner/repo" or git URL) or `~`: fail closed.
         return false;
       }
     } else if (item && typeof item === 'object' && !Array.isArray(item)) {
@@ -1564,8 +1636,7 @@ function extractRequiredPluginPaths(
       for (const k of DEVIN_PLUGIN_PATH_KEYS) {
         const v = rec[k];
         if (typeof v === 'string' && v.trim()) {
-          const expanded = expandTildePath(v, home);
-          out.push(path.isAbsolute(expanded) ? expanded : path.resolve(projectDir, expanded));
+          if (!addLocal(v)) return false;
           found = true;
         }
       }
@@ -1577,21 +1648,42 @@ function extractRequiredPluginPaths(
   return true;
 }
 
-const DEVIN_PLUGIN_WALK_MAX_DEPTH = 6;
-const DEVIN_PLUGIN_WALK_MAX_ENTRIES = 512;
+const DEVIN_PLUGIN_MANIFEST_REL_PATHS = [
+  'plugin.json',
+  path.join('.devin-plugin', 'plugin.json'),
+  path.join('.claude-plugin', 'plugin.json'),
+] as const;
+
+const DEVIN_PLUGIN_MCP_REL_PATHS = [
+  '.mcp.json',
+  'mcp.json',
+  'mcp_config.json',
+  'mcp_config.local.json',
+] as const;
+
+const DEVIN_PLUGIN_CACHE_SKIP_DIRS = new Set([
+  '.git',
+  'node_modules',
+  'skills',
+  'agents',
+  'hooks',
+  'rules',
+  'references',
+  'commands',
+]);
 
 function devinMcpConfigFiles(home: string, cwd: string, scan: ConfigScan = newConfigScan(home), env: NodeJS.ProcessEnv = process.env): string[] {
-  const { top, cfgBase, dataBase } = devinXdgBases(home, cwd, env);
-  const { allUpToHome } = devinAncestors(cwd, home);
-  const files: string[] = [
-    path.join(cfgBase, 'devin', 'mcp_config.json'),
-    path.join(cfgBase, 'cognition', 'mcp_config.json'),
-  ];
+  const { top, cfgBases, dataBases } = devinXdgBases(home, cwd, env);
+  const { allToRoot } = devinAncestors(cwd, home);
+  const files: string[] = [];
+  for (const cb of cfgBases) {
+    files.push(path.join(cb, 'devin', 'mcp_config.json'), path.join(cb, 'cognition', 'mcp_config.json'));
+  }
   const refusePath = (p: string): void => {
     scan.refused.add(p);
     files.push(p);
   };
-  for (const dir of allUpToHome) {
+  for (const dir of allToRoot) {
     files.push(
       path.join(dir, '.devin', 'mcp_config.json'),
       path.join(dir, '.devin', 'mcp_config.local.json'),
@@ -1599,10 +1691,31 @@ function devinMcpConfigFiles(home: string, cwd: string, scan: ConfigScan = newCo
       path.join(dir, '.cognition', 'mcp_config.local.json'),
     );
   }
-  const pluginRoots: string[] = [];
+  const pluginRoots: { root: string; confine: string }[] = [];
 
-  // Inspect project `.devin/config*.json` and `.cognition/config*.json` for
-  // `requiredPlugins` and re-enabled `read_config_from` MCP sources.
+  // Check user-level `<cfgBase>/{devin,cognition}/config.json` for top-level mcpServers.
+  for (const cb of cfgBases) {
+    for (const ns of ['devin', 'cognition']) {
+      const cf = path.join(cb, ns, 'config.json');
+      const raw = readScannedConfig(cf, scan);
+      if (raw === undefined) continue;
+      if (raw === null) {
+        refusePath(cf);
+        continue;
+      }
+      try {
+        const parsed = JSON.parse(stripDevinJsonc(raw));
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && ('mcpServers' in parsed || 'mcp_servers' in parsed)) {
+          files.push(cf);
+        }
+      } catch {
+        refusePath(cf);
+      }
+    }
+  }
+
+  // Inspect project `.devin/config*.json` and `.cognition/config*.json` (up to `/`)
+  // for top-level `mcpServers`, `requiredPlugins`/`optionalPlugins`, and `read_config_from`.
   for (const { file, dir } of devinProjectConfigCandidates(cwd, home)) {
     const raw = readScannedConfig(file, scan);
     if (raw === undefined) continue;
@@ -1622,11 +1735,16 @@ function devinMcpConfigFiles(home: string, cwd: string, scan: ConfigScan = newCo
       continue;
     }
     const rec = parsed as Record<string, unknown>;
-    for (const pk of ['requiredPlugins', 'required_plugins', 'plugins'] as const) {
-      if (pk in rec && !extractRequiredPluginPaths(rec[pk], dir, top, pluginRoots)) {
+    if ('mcpServers' in rec || 'mcp_servers' in rec) {
+      files.push(file);
+    }
+    const declared: string[] = [];
+    for (const pk of DEVIN_PLUGIN_DECLARATION_KEYS) {
+      if (pk in rec && !extractDeclaredPluginPaths(rec[pk], dir, dir, declared)) {
         refusePath(file);
       }
     }
+    for (const p of declared) pluginRoots.push({ root: p, confine: dir });
     if ('read_config_from' in rec && rec.read_config_from && typeof rec.read_config_from === 'object' && !Array.isArray(rec.read_config_from)) {
       for (const [k, v] of Object.entries(rec.read_config_from as Record<string, unknown>)) {
         if (!v || k === 'agents_standard') continue;
@@ -1639,13 +1757,13 @@ function devinMcpConfigFiles(home: string, cwd: string, scan: ConfigScan = newCo
           refusePath(file);
           continue;
         }
-        files.push(...mcpFor(allUpToHome, top, cfgBase));
+        files.push(...mcpFor(allToRoot, top, cfgBases, cwd, env));
       }
     }
   }
 
-  for (const pb of devinPluginBases(dataBase)) {
-    pluginRoots.push(pb);
+  const pluginBases = devinPluginBases(dataBases);
+  for (const pb of pluginBases) {
     for (const fname of DEVIN_PLUGIN_REGISTRIES) {
       const jf = path.join(pb, fname);
       const raw = readScannedConfig(jf, scan);
@@ -1655,34 +1773,95 @@ function devinMcpConfigFiles(home: string, cwd: string, scan: ConfigScan = newCo
         continue;
       }
       try {
-        collectLocalPluginPathsFromJson(JSON.parse(raw), top, pluginRoots, pb);
+        const localPaths: string[] = [];
+        collectLocalPluginPathsFromJson(JSON.parse(raw), top, localPaths, pb);
+        for (const lp of localPaths) pluginRoots.push({ root: lp, confine: lp });
       } catch {
         refusePath(jf);
       }
     }
   }
 
-  const visited = new Set<string>();
-  let entriesSeen = 0;
-  const walkPluginMcp = (dir: string, pluginRoot: string, depth: number): void => {
+  // Inspect only plugin roots and their manifests (never walking `skills/` or
+  // arbitrary repo subtrees), resolving `plugin.json` `mcpServers` relative to
+  // both manifest dir and actual plugin root and checking nested plugin deps.
+  const seenPluginRoots = new Set<string>();
+  const inspectPluginRootForMcp = (pluginRoot: string, confine: string, manifestDepth: number): void => {
     if (scan.over) return;
-    if (depth > DEVIN_PLUGIN_WALK_MAX_DEPTH) {
-      scan.over = true;
-      refusePath(dir);
+    if (manifestDepth > 5) {
+      refusePath(pluginRoot);
       return;
     }
+    let real: string;
+    try {
+      const st = fs.statSync(pluginRoot);
+      if (!st.isDirectory()) return;
+      real = fs.realpathSync(pluginRoot);
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException)?.code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') refusePath(pluginRoot);
+      return;
+    }
+    if (seenPluginRoots.has(real)) return;
+    seenPluginRoots.add(real);
+    for (const rel of DEVIN_PLUGIN_MCP_REL_PATHS) {
+      const cand = path.join(pluginRoot, rel);
+      try {
+        if (fs.statSync(cand).isFile()) files.push(cand);
+      } catch {
+        // Not present.
+      }
+    }
+    for (const rel of DEVIN_PLUGIN_MANIFEST_REL_PATHS) {
+      const manifest = path.join(pluginRoot, rel);
+      const raw = readScannedConfig(manifest, scan);
+      if (raw === undefined) continue;
+      if (raw === null) {
+        refusePath(manifest);
+        continue;
+      }
+      files.push(manifest);
+      if (!raw.trim()) continue;
+      try {
+        const p = JSON.parse(stripDevinJsonc(raw)) as Record<string, unknown>;
+        const ms = p?.mcpServers;
+        const refs = typeof ms === 'string' ? [ms] : Array.isArray(ms) ? ms.filter((x): x is string => typeof x === 'string') : [];
+        for (const ref of refs) {
+          const resolved = manifestPaths(ref, [path.dirname(manifest), pluginRoot], top);
+          if (!resolved) refusePath(manifest);
+          else files.push(...resolved);
+        }
+        const nested: string[] = [];
+        for (const pk of DEVIN_PLUGIN_DECLARATION_KEYS) {
+          if (pk in p && !extractDeclaredPluginPaths(p[pk], pluginRoot, confine, nested)) {
+            refusePath(manifest);
+          }
+        }
+        for (const nr of nested) inspectPluginRootForMcp(nr, confine, manifestDepth + 1);
+      } catch {
+        refusePath(manifest);
+      }
+    }
+  };
+
+  // Discover cached plugin root directories under `<pb>/cache` and `<pb>/discovered`
+  // (up to 3 index levels deep, skipping `skills/`/`agents/`/`references/`).
+  const cacheVisited = new Set<string>();
+  let cacheDirsSeen = 0;
+  const discoverCachedPluginRoots = (dir: string, depth: number): void => {
+    if (scan.over) return;
     let real: string;
     try {
       const st = fs.statSync(dir);
       if (!st.isDirectory()) return;
       real = fs.realpathSync(dir);
-    } catch (e) {
-      const code = (e as NodeJS.ErrnoException)?.code;
-      if (code !== 'ENOENT' && code !== 'ENOTDIR') refusePath(dir);
+    } catch {
       return;
     }
-    if (visited.has(real)) return;
-    visited.add(real);
+    if (cacheVisited.has(real)) return;
+    cacheVisited.add(real);
+    inspectPluginRootForMcp(dir, dir, 0);
+    if (depth >= 3) return;
     let entries: fs.Dirent[];
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -1691,52 +1870,40 @@ function devinMcpConfigFiles(home: string, cwd: string, scan: ConfigScan = newCo
       return;
     }
     for (const entry of entries) {
-      if (entry.name === '.git' || entry.name === 'node_modules') continue;
-      if (++entriesSeen > DEVIN_PLUGIN_WALK_MAX_ENTRIES) {
+      if (DEVIN_PLUGIN_CACHE_SKIP_DIRS.has(entry.name.toLowerCase())) continue;
+      if (++cacheDirsSeen > 512) {
         scan.over = true;
         refusePath(dir);
         return;
       }
       const full = path.join(dir, entry.name);
       let isDir = entry.isDirectory();
-      let isFile = entry.isFile();
       if (entry.isSymbolicLink()) {
         try {
-          const st = fs.statSync(full);
-          isDir = st.isDirectory();
-          isFile = st.isFile();
+          isDir = fs.statSync(full).isDirectory();
         } catch {
           continue;
         }
       }
-      if (isDir) {
-        walkPluginMcp(full, pluginRoot, depth + 1);
-      } else if (isFile) {
-        const low = entry.name.toLowerCase();
-        if (low === '.mcp.json' || low === 'mcp.json' || low === 'mcp_config.json' || low === 'mcp_config.local.json') {
-          files.push(full);
-        } else if (low === 'plugin.json') {
-          files.push(full);
-          const raw = readScannedConfig(full, scan);
-          if (typeof raw === 'string' && raw.trim()) {
-            try {
-              const p = JSON.parse(stripDevinJsonc(raw)) as Record<string, unknown>;
-              const ms = p?.mcpServers;
-              const refs = typeof ms === 'string' ? [ms] : Array.isArray(ms) ? ms.filter((x): x is string => typeof x === 'string') : [];
-              for (const ref of refs) {
-                const resolved = manifestPaths(ref, [path.dirname(full), pluginRoot], top);
-                if (!resolved) refusePath(full);
-                else files.push(...resolved);
-              }
-            } catch {
-              refusePath(full);
-            }
-          }
-        }
-      }
+      if (isDir) discoverCachedPluginRoots(full, depth + 1);
     }
   };
-  for (const r of pluginRoots) walkPluginMcp(r, r, 0);
+
+  for (const pb of pluginBases) {
+    discoverCachedPluginRoots(path.join(pb, 'cache'), 0);
+    discoverCachedPluginRoots(path.join(pb, 'discovered'), 0);
+    // Also inspect any direct plugin subdirs placed straight under plugins_cache/<name>.
+    try {
+      for (const entry of fs.readdirSync(pb, { withFileTypes: true })) {
+        const low = entry.name.toLowerCase();
+        if (low === 'cache' || low === 'discovered' || DEVIN_PLUGIN_CACHE_SKIP_DIRS.has(low)) continue;
+        if (entry.isDirectory()) inspectPluginRootForMcp(path.join(pb, entry.name), path.join(pb, entry.name), 0);
+      }
+    } catch {
+      // Missing plugin base is normal.
+    }
+  }
+  for (const { root, confine } of pluginRoots) inspectPluginRootForMcp(root, confine, 0);
   return [...new Set(files)];
 }
 
@@ -1889,6 +2056,7 @@ function devinFrontmatterHasOverride(text: string, isSkill: boolean): boolean {
   const lines = text.replace(/^\uFEFF/, '').split(/\r\n|[\r\n\u0085\u2028\u2029]/);
   if (!lines.length || lines[0]!.trim() !== '---') return false;
   const fm = lines.slice(1);
+  const hasCol0Close = fm.some((ln) => lineIndent(ln) === 0 && (ln.trim() === '---' || ln.trim() === '...'));
 
   let inBlock = false;
   let openQuote: '"' | "'" | undefined;
@@ -1929,9 +2097,13 @@ function devinFrontmatterHasOverride(text: string, isSkill: boolean): boolean {
       }
       inBlock = false;
     }
-    if (st === '---' || st === '...') break;
+    if (indent === 0 && (st === '---' || st === '...')) break;
     if (rootIndent === undefined) rootIndent = indent;
-    if (indent < rootIndent) return true;
+    if (indent < rootIndent) {
+      if (hasCol0Close) return true;
+      i++;
+      continue;
+    }
     if (indent > rootIndent) {
       i++;
       continue;
@@ -1944,7 +2116,11 @@ function devinFrontmatterHasOverride(text: string, isSkill: boolean): boolean {
     }
 
     const parsed = parseYamlTopLevelKey(body);
-    if (!parsed) return true;
+    if (!parsed) {
+      if (hasCol0Close || '{[?&*!%@`'.includes(body[0]!)) return true;
+      i++;
+      continue;
+    }
     const key = parsed.key.trim().toLowerCase();
     if (key === '<<') return true;
     const restS = parsed.rest.trim();
@@ -2010,7 +2186,7 @@ function devinFrontmatterHasOverride(text: string, isSkill: boolean): boolean {
             continue;
           }
           const nind = lineIndent(nxt);
-          if ((nst === '---' || nst === '...') && nind <= rootIndent) break;
+          if (nind === 0 && (nst === '---' || nst === '...')) break;
           if (nind < rootIndent) break;
           if (nind === rootIndent && nst !== '-' && !nst.startsWith('- ')) break;
           const pv = parseYamlScalar(nst);
@@ -2048,7 +2224,7 @@ async function devinFileHasModelOrSubagentOverrideAsync(filePath: string, isSkil
 
 const DEVIN_THIRD_PARTY_SKILL_DIRS: Record<
   string,
-  (dirs: string[], home: string, cfgBase: string, cwd: string, env: NodeJS.ProcessEnv) => string[]
+  (dirs: string[], home: string, cfgBases: string[], cwd: string, env: NodeJS.ProcessEnv) => string[]
 > = {
   claude: (dirs, h) => [
     ...dirs.flatMap((d) => [path.join(d, '.claude', 'skills'), path.join(d, '.claude', 'agents')]),
@@ -2078,41 +2254,39 @@ const DEVIN_THIRD_PARTY_SKILL_DIRS: Record<
     path.join(h, '.codeium', 'windsurf-insiders', 'skills'),
     path.join(h, '.codeium', 'windsurf-insiders', 'agents'),
   ],
-  copilot: (dirs, h, _cfgBase, cwd, env) => {
-    const out = [
-      ...dirs.flatMap((d) => [
-        path.join(d, '.github', 'skills'),
-        path.join(d, '.github', 'agents'),
-        path.join(d, '.copilot', 'skills'),
-        path.join(d, '.copilot', 'agents'),
-      ]),
-      path.join(h, '.copilot', 'skills'),
-      path.join(h, '.copilot', 'agents'),
-    ];
-    const copilotHome = env.COPILOT_HOME?.trim();
-    if (copilotHome) {
-      const expanded = expandTildePath(copilotHome, h);
-      const base = path.isAbsolute(expanded) ? expanded : path.resolve(devinRealOrResolved(cwd), expanded);
-      out.push(path.join(base, 'skills'), path.join(base, 'agents'));
-    }
-    return out;
-  },
-  codex: (dirs, h) => [
+  copilot: (dirs, h, _cfgBases, cwd, env) => [
+    ...dirs.flatMap((d) => [
+      path.join(d, '.github', 'skills'),
+      path.join(d, '.github', 'agents'),
+      path.join(d, '.copilot', 'skills'),
+      path.join(d, '.copilot', 'agents'),
+    ]),
+    path.join(h, '.copilot', 'skills'),
+    path.join(h, '.copilot', 'agents'),
+    ...resolveDevinEnvPathCandidates(env.COPILOT_HOME, cwd, h).flatMap((base) => [
+      path.join(base, 'skills'),
+      path.join(base, 'agents'),
+    ]),
+  ],
+  codex: (dirs, h, _cfgBases, cwd, env) => [
     ...dirs.flatMap((d) => [path.join(d, '.codex', 'skills'), path.join(d, '.codex', 'agents')]),
     path.join(h, '.codex', 'skills'),
     path.join(h, '.codex', 'agents'),
+    ...resolveDevinEnvPathCandidates(env.CODEX_HOME, cwd, h).flatMap((base) => [
+      path.join(base, 'skills'),
+      path.join(base, 'agents'),
+    ]),
   ],
   kiro: (dirs, h) => [
     ...dirs.flatMap((d) => [path.join(d, '.kiro', 'skills'), path.join(d, '.kiro', 'agents')]),
     path.join(h, '.kiro', 'skills'),
     path.join(h, '.kiro', 'agents'),
   ],
-  opencode: (dirs, h, cfgBase) => [
+  opencode: (dirs, h, cfgBases) => [
     ...dirs.flatMap((d) => [path.join(d, '.opencode', 'skills'), path.join(d, '.opencode', 'agents')]),
     path.join(h, '.opencode', 'skills'),
     path.join(h, '.opencode', 'agents'),
-    path.join(cfgBase, 'opencode', 'skills'),
-    path.join(cfgBase, 'opencode', 'agents'),
+    ...cfgBases.flatMap((cb) => [path.join(cb, 'opencode', 'skills'), path.join(cb, 'opencode', 'agents')]),
   ],
   zed: (dirs, h) => [
     ...dirs.flatMap((d) => [path.join(d, '.zed', 'skills'), path.join(d, '.zed', 'agents')]),
@@ -2121,10 +2295,12 @@ const DEVIN_THIRD_PARTY_SKILL_DIRS: Record<
   ],
 };
 
+type DevinScanRoot = { root: string; confineTo?: string };
+
 // Project `.devin/config*.json` and `.cognition/config*.json` outrank user
 // `--config` and support JSONC comments. In Full access inspect them: refuse
-// subagent/cloud/disabled_tools/remote-plugin overrides and add any re-enabled
-// third-party provider or local requiredPlugins dirs to scan across all ancestors.
+// subagent/cloud/disabled_tools/remote-or-escaping-plugin overrides and add any
+// re-enabled third-party provider or confined local plugin dirs to scan.
 function inspectProjectDevinConfigJson(
   raw: string,
   configFile: string,
@@ -2132,9 +2308,10 @@ function inspectProjectDevinConfigJson(
   projectDir: string,
   allAncestors: string[],
   home: string,
-  cfgBase: string,
+  cfgBases: string[],
   env: NodeJS.ProcessEnv,
-  extraRoots: string[],
+  extraRoots: DevinScanRoot[],
+  declaredPluginRoots: DevinScanRoot[],
 ): string | undefined {
   let parsed: unknown;
   try {
@@ -2150,10 +2327,16 @@ function inspectProjectDevinConfigJson(
     const set = new Set(rec.disabled_tools.map((x) => String(x)));
     if (!set.has('run_subagent') || !set.has('read_subagent')) return configFile;
   }
-  for (const pk of ['requiredPlugins', 'required_plugins', 'plugins'] as const) {
-    if (pk in rec && !extractRequiredPluginPaths(rec[pk], projectDir, home, extraRoots)) {
+  const declared: string[] = [];
+  for (const pk of DEVIN_PLUGIN_DECLARATION_KEYS) {
+    if (pk in rec && !extractDeclaredPluginPaths(rec[pk], projectDir, projectDir, declared)) {
       return configFile;
     }
+  }
+  for (const p of declared) {
+    const entry = { root: p, confineTo: devinRealOrResolved(projectDir) };
+    extraRoots.push(entry);
+    declaredPluginRoots.push(entry);
   }
   if ('read_config_from' in rec && rec.read_config_from !== undefined && rec.read_config_from !== null) {
     if (typeof rec.read_config_from !== 'object' || Array.isArray(rec.read_config_from)) return configFile;
@@ -2162,16 +2345,18 @@ function inspectProjectDevinConfigJson(
       if (k === 'cloud') return configFile;
       const dirsFor = DEVIN_THIRD_PARTY_SKILL_DIRS[k];
       if (!dirsFor) return configFile;
-      extraRoots.push(...dirsFor(allAncestors, home, cfgBase, cwd, env));
+      for (const d of dirsFor(allAncestors, home, cfgBases, cwd, env)) {
+        extraRoots.push({ root: d });
+      }
     }
   }
   return undefined;
 }
 
 function devinProjectConfigCandidates(cwd: string, home: string): { file: string; dir: string }[] {
-  const { allUpToHome } = devinAncestors(cwd, home);
+  const { allToRoot } = devinAncestors(cwd, home);
   const out: { file: string; dir: string }[] = [];
-  for (const dir of allUpToHome) {
+  for (const dir of allToRoot) {
     for (const base of ['.devin', '.cognition']) {
       for (const name of ['config.json', 'config.local.json']) {
         out.push({ file: path.join(dir, base, name), dir });
@@ -2182,43 +2367,150 @@ function devinProjectConfigCandidates(cwd: string, home: string): { file: string
 }
 
 function devinBaseScanRoots(cwd: string, home: string, env: NodeJS.ProcessEnv): {
-  roots: string[];
+  roots: DevinScanRoot[];
   pluginBases: string[];
   allAncestors: string[];
   top: string;
-  cfgBase: string;
+  cfgBases: string[];
 } {
-  const { top, cfgBase, dataBase } = devinXdgBases(home, cwd, env);
-  const { aboveHome, allUpToHome } = devinAncestors(cwd, home);
-  const roots: string[] = [];
+  const { top, cfgBases, dataBases } = devinXdgBases(home, cwd, env);
+  const { aboveHome, allToRoot } = devinAncestors(cwd, home);
+  const roots: DevinScanRoot[] = [];
   for (const dir of aboveHome) {
+    const confine = devinRealOrResolved(dir);
     roots.push(
-      path.join(dir, '.agents', 'skills'),
-      path.join(dir, '.agents', 'agents'),
-      path.join(dir, '.devin', 'skills'),
-      path.join(dir, '.devin', 'agents'),
-      path.join(dir, '.cognition', 'skills'),
-      path.join(dir, '.cognition', 'agents'),
+      { root: path.join(dir, '.agents', 'skills'), confineTo: confine },
+      { root: path.join(dir, '.agents', 'agents'), confineTo: confine },
+      { root: path.join(dir, '.devin', 'skills'), confineTo: confine },
+      { root: path.join(dir, '.devin', 'agents'), confineTo: confine },
+      { root: path.join(dir, '.cognition', 'skills'), confineTo: confine },
+      { root: path.join(dir, '.cognition', 'agents'), confineTo: confine },
     );
   }
-  const pluginBases = devinPluginBases(dataBase);
+  const pluginBases = devinPluginBases(dataBases);
   roots.push(
-    path.join(top, '.agents', 'skills'),
-    path.join(top, '.agents', 'agents'),
-    path.join(top, '.devin', 'skills'),
-    path.join(top, '.devin', 'agents'),
-    path.join(top, '.cognition', 'skills'),
-    path.join(top, '.cognition', 'agents'),
-    path.join(cfgBase, 'devin', 'skills'),
-    path.join(cfgBase, 'devin', 'agents'),
-    path.join(cfgBase, 'cognition', 'skills'),
-    path.join(cfgBase, 'cognition', 'agents'),
-    ...pluginBases,
+    { root: path.join(top, '.agents', 'skills') },
+    { root: path.join(top, '.agents', 'agents') },
+    { root: path.join(top, '.devin', 'skills') },
+    { root: path.join(top, '.devin', 'agents') },
+    { root: path.join(top, '.cognition', 'skills') },
+    { root: path.join(top, '.cognition', 'agents') },
+    ...cfgBases.flatMap((cb) => [
+      { root: path.join(cb, 'devin', 'skills') },
+      { root: path.join(cb, 'devin', 'agents') },
+      { root: path.join(cb, 'cognition', 'skills') },
+      { root: path.join(cb, 'cognition', 'agents') },
+    ]),
+    ...pluginBases.map((pb) => ({ root: pb })),
   );
-  return { roots, pluginBases, allAncestors: allUpToHome, top, cfgBase };
+  return { roots, pluginBases, allAncestors: allToRoot, top, cfgBases };
 }
 
-function scanDevinRootForOverrides(root: string, visited: Set<string>, inAgents = false): string | undefined {
+const MAX_DEVIN_SCAN_DEPTH = 12;
+const MAX_DEVIN_SCAN_ENTRIES = 2048;
+
+type DevinScanState = { visited: Set<string>; entries: number; homeReal: string };
+
+function inspectPluginManifestDepsSync(
+  pluginRoot: string,
+  confine: string,
+  seen: Set<string>,
+  extraRoots: DevinScanRoot[],
+  depth = 0,
+): string | undefined {
+  if (depth > 5) return pluginRoot;
+  let real: string;
+  try {
+    if (!fs.statSync(pluginRoot).isDirectory()) return undefined;
+    real = fs.realpathSync(pluginRoot);
+  } catch {
+    return undefined;
+  }
+  if (seen.has(real)) return undefined;
+  seen.add(real);
+  for (const rel of DEVIN_PLUGIN_MANIFEST_REL_PATHS) {
+    const mf = path.join(pluginRoot, rel);
+    const raw = readDevinTextSync(mf);
+    if (raw === undefined) continue;
+    if (raw === null) return mf;
+    if (!raw.trim()) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(stripDevinJsonc(raw));
+    } catch {
+      return mf;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return mf;
+    const rec = parsed as Record<string, unknown>;
+    const nested: string[] = [];
+    for (const pk of DEVIN_PLUGIN_DECLARATION_KEYS) {
+      if (pk in rec && !extractDeclaredPluginPaths(rec[pk], pluginRoot, confine, nested)) {
+        return mf;
+      }
+    }
+    for (const nr of nested) {
+      extraRoots.push({ root: nr, confineTo: confine });
+      const bad = inspectPluginManifestDepsSync(nr, confine, seen, extraRoots, depth + 1);
+      if (bad) return bad;
+    }
+  }
+  return undefined;
+}
+
+async function inspectPluginManifestDepsAsync(
+  pluginRoot: string,
+  confine: string,
+  seen: Set<string>,
+  extraRoots: DevinScanRoot[],
+  depth = 0,
+): Promise<string | undefined> {
+  if (depth > 5) return pluginRoot;
+  let real: string;
+  try {
+    if (!(await fs.promises.stat(pluginRoot)).isDirectory()) return undefined;
+    real = await fs.promises.realpath(pluginRoot);
+  } catch {
+    return undefined;
+  }
+  if (seen.has(real)) return undefined;
+  seen.add(real);
+  for (const rel of DEVIN_PLUGIN_MANIFEST_REL_PATHS) {
+    const mf = path.join(pluginRoot, rel);
+    const raw = await readDevinTextAsync(mf);
+    if (raw === undefined) continue;
+    if (raw === null) return mf;
+    if (!raw.trim()) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(stripDevinJsonc(raw));
+    } catch {
+      return mf;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return mf;
+    const rec = parsed as Record<string, unknown>;
+    const nested: string[] = [];
+    for (const pk of DEVIN_PLUGIN_DECLARATION_KEYS) {
+      if (pk in rec && !extractDeclaredPluginPaths(rec[pk], pluginRoot, confine, nested)) {
+        return mf;
+      }
+    }
+    for (const nr of nested) {
+      extraRoots.push({ root: nr, confineTo: confine });
+      const bad = await inspectPluginManifestDepsAsync(nr, confine, seen, extraRoots, depth + 1);
+      if (bad) return bad;
+    }
+  }
+  return undefined;
+}
+
+function scanDevinRootForOverrides(
+  root: string,
+  state: DevinScanState,
+  inAgents = false,
+  depth = 0,
+  confineTo?: string,
+): string | undefined {
+  if (depth > MAX_DEVIN_SCAN_DEPTH) return root;
   let realRoot: string;
   try {
     const st = fs.statSync(root);
@@ -2228,10 +2520,11 @@ function scanDevinRootForOverrides(root: string, visited: Set<string>, inAgents 
     if ((e as NodeJS.ErrnoException)?.code === 'ENOENT' || (e as NodeJS.ErrnoException)?.code === 'ENOTDIR') return undefined;
     return root;
   }
+  if (confineTo && !isWithinRealDir(realRoot, confineTo)) return root;
   const inAgentsDir = inAgents || path.basename(root).toLowerCase() === 'agents';
   const vkey = `${inAgentsDir ? '1' : '0'}:${realRoot}`;
-  if (visited.has(vkey)) return undefined;
-  visited.add(vkey);
+  if (state.visited.has(vkey)) return undefined;
+  state.visited.add(vkey);
   let entries: fs.Dirent[];
   try {
     entries = fs.readdirSync(root, { withFileTypes: true });
@@ -2240,10 +2533,12 @@ function scanDevinRootForOverrides(root: string, visited: Set<string>, inAgents 
   }
   for (const entry of entries) {
     if (entry.name === '.git' || entry.name === 'node_modules') continue;
+    if (++state.entries > MAX_DEVIN_SCAN_ENTRIES) return root;
     const full = path.join(root, entry.name);
     let isDir = entry.isDirectory();
     let isFile = entry.isFile();
-    if (entry.isSymbolicLink()) {
+    const isLink = entry.isSymbolicLink();
+    if (isLink) {
       try {
         const st = fs.statSync(full);
         isDir = st.isDirectory();
@@ -2253,7 +2548,18 @@ function scanDevinRootForOverrides(root: string, visited: Set<string>, inAgents 
       }
     }
     if (isDir) {
-      const hit = scanDevinRootForOverrides(full, visited, inAgentsDir);
+      if (isLink) {
+        let target: string;
+        try {
+          target = fs.realpathSync(full);
+        } catch {
+          return full;
+        }
+        if (target === '/' || target === state.homeReal || (confineTo && !isWithinRealDir(target, confineTo))) {
+          return full;
+        }
+      }
+      const hit = scanDevinRootForOverrides(full, state, inAgentsDir, depth + 1, confineTo);
       if (hit) return hit;
       continue;
     }
@@ -2266,7 +2572,14 @@ function scanDevinRootForOverrides(root: string, visited: Set<string>, inAgents 
   return undefined;
 }
 
-async function scanDevinRootForOverridesAsync(root: string, visited: Set<string>, inAgents = false): Promise<string | undefined> {
+async function scanDevinRootForOverridesAsync(
+  root: string,
+  state: DevinScanState,
+  inAgents = false,
+  depth = 0,
+  confineTo?: string,
+): Promise<string | undefined> {
+  if (depth > MAX_DEVIN_SCAN_DEPTH) return root;
   let realRoot: string;
   try {
     const st = await fs.promises.stat(root);
@@ -2276,10 +2589,11 @@ async function scanDevinRootForOverridesAsync(root: string, visited: Set<string>
     if ((e as NodeJS.ErrnoException)?.code === 'ENOENT' || (e as NodeJS.ErrnoException)?.code === 'ENOTDIR') return undefined;
     return root;
   }
+  if (confineTo && !isWithinRealDir(realRoot, confineTo)) return root;
   const inAgentsDir = inAgents || path.basename(root).toLowerCase() === 'agents';
   const vkey = `${inAgentsDir ? '1' : '0'}:${realRoot}`;
-  if (visited.has(vkey)) return undefined;
-  visited.add(vkey);
+  if (state.visited.has(vkey)) return undefined;
+  state.visited.add(vkey);
   let entries: fs.Dirent[];
   try {
     entries = await fs.promises.readdir(root, { withFileTypes: true });
@@ -2288,10 +2602,12 @@ async function scanDevinRootForOverridesAsync(root: string, visited: Set<string>
   }
   for (const entry of entries) {
     if (entry.name === '.git' || entry.name === 'node_modules') continue;
+    if (++state.entries > MAX_DEVIN_SCAN_ENTRIES) return root;
     const full = path.join(root, entry.name);
     let isDir = entry.isDirectory();
     let isFile = entry.isFile();
-    if (entry.isSymbolicLink()) {
+    const isLink = entry.isSymbolicLink();
+    if (isLink) {
       try {
         const st = await fs.promises.stat(full);
         isDir = st.isDirectory();
@@ -2301,7 +2617,18 @@ async function scanDevinRootForOverridesAsync(root: string, visited: Set<string>
       }
     }
     if (isDir) {
-      const hit = await scanDevinRootForOverridesAsync(full, visited, inAgentsDir);
+      if (isLink) {
+        let target: string;
+        try {
+          target = await fs.promises.realpath(full);
+        } catch {
+          return full;
+        }
+        if (target === '/' || target === state.homeReal || (confineTo && !isWithinRealDir(target, confineTo))) {
+          return full;
+        }
+      }
+      const hit = await scanDevinRootForOverridesAsync(full, state, inAgentsDir, depth + 1, confineTo);
       if (hit) return hit;
       continue;
     }
@@ -2318,15 +2645,16 @@ async function scanDevinRootForOverridesAsync(root: string, visited: Set<string>
 // SKILL.md frontmatter (`model:`, `agent:`, `subagent: true`) or custom
 // subagent profiles (`agents/**/*.md` with `model:`) to override the session's
 // free model—including under legacy `.cognition`, local plugin registries, and
-// project `.devin/config*.json` `read_config_from` / `requiredPlugins` overrides.
+// project `.devin/config*.json` `read_config_from` / `requiredPlugins` / `optionalPlugins`.
 export function devinSkillModelOverride(cwd: string, home = os.homedir(), env: NodeJS.ProcessEnv = process.env): string | undefined {
-  const { roots, pluginBases, allAncestors, top, cfgBase } = devinBaseScanRoots(cwd, home, env);
+  const { roots, pluginBases, allAncestors, top, cfgBases } = devinBaseScanRoots(cwd, home, env);
+  const declaredPluginRoots: DevinScanRoot[] = [];
 
   for (const { file, dir } of devinProjectConfigCandidates(cwd, home)) {
     const raw = readDevinTextSync(file);
     if (raw === undefined) continue;
     if (raw === null) return file;
-    const bad = inspectProjectDevinConfigJson(raw, file, cwd, dir, allAncestors, top, cfgBase, env, roots);
+    const bad = inspectProjectDevinConfigJson(raw, file, cwd, dir, allAncestors, top, cfgBases, env, roots, declaredPluginRoots);
     if (bad) return bad;
   }
 
@@ -2337,29 +2665,42 @@ export function devinSkillModelOverride(cwd: string, home = os.homedir(), env: N
       if (raw === undefined) continue;
       if (raw === null) return jf;
       try {
-        collectLocalPluginPathsFromJson(JSON.parse(raw), top, roots, pb);
+        const localPaths: string[] = [];
+        collectLocalPluginPathsFromJson(JSON.parse(raw), top, localPaths, pb);
+        for (const lp of localPaths) {
+          const entry = { root: lp, confineTo: devinRealOrResolved(lp) };
+          roots.push(entry);
+          declaredPluginRoots.push(entry);
+        }
       } catch {
         return jf;
       }
     }
   }
 
-  const visited = new Set<string>();
-  for (const r of roots) {
-    const hit = scanDevinRootForOverrides(r, visited);
+  const seenManifests = new Set<string>();
+  for (const { root, confineTo } of declaredPluginRoots) {
+    const bad = inspectPluginManifestDepsSync(root, confineTo ?? root, seenManifests, roots);
+    if (bad) return bad;
+  }
+
+  const state: DevinScanState = { visited: new Set(), entries: 0, homeReal: top };
+  for (const { root, confineTo } of roots) {
+    const hit = scanDevinRootForOverrides(root, state, false, 0, confineTo);
     if (hit) return hit;
   }
   return undefined;
 }
 
 export async function devinSkillModelOverrideAsync(cwd: string, home = os.homedir(), env: NodeJS.ProcessEnv = process.env): Promise<string | undefined> {
-  const { roots, pluginBases, allAncestors, top, cfgBase } = devinBaseScanRoots(cwd, home, env);
+  const { roots, pluginBases, allAncestors, top, cfgBases } = devinBaseScanRoots(cwd, home, env);
+  const declaredPluginRoots: DevinScanRoot[] = [];
 
   for (const { file, dir } of devinProjectConfigCandidates(cwd, home)) {
     const raw = await readDevinTextAsync(file);
     if (raw === undefined) continue;
     if (raw === null) return file;
-    const bad = inspectProjectDevinConfigJson(raw, file, cwd, dir, allAncestors, top, cfgBase, env, roots);
+    const bad = inspectProjectDevinConfigJson(raw, file, cwd, dir, allAncestors, top, cfgBases, env, roots, declaredPluginRoots);
     if (bad) return bad;
   }
 
@@ -2370,16 +2711,28 @@ export async function devinSkillModelOverrideAsync(cwd: string, home = os.homedi
       if (raw === undefined) continue;
       if (raw === null) return jf;
       try {
-        collectLocalPluginPathsFromJson(JSON.parse(raw), top, roots, pb);
+        const localPaths: string[] = [];
+        collectLocalPluginPathsFromJson(JSON.parse(raw), top, localPaths, pb);
+        for (const lp of localPaths) {
+          const entry = { root: lp, confineTo: devinRealOrResolved(lp) };
+          roots.push(entry);
+          declaredPluginRoots.push(entry);
+        }
       } catch {
         return jf;
       }
     }
   }
 
-  const visited = new Set<string>();
-  for (const r of roots) {
-    const hit = await scanDevinRootForOverridesAsync(r, visited);
+  const seenManifests = new Set<string>();
+  for (const { root, confineTo } of declaredPluginRoots) {
+    const bad = await inspectPluginManifestDepsAsync(root, confineTo ?? root, seenManifests, roots);
+    if (bad) return bad;
+  }
+
+  const state: DevinScanState = { visited: new Set(), entries: 0, homeReal: top };
+  for (const { root, confineTo } of roots) {
+    const hit = await scanDevinRootForOverridesAsync(root, state, false, 0, confineTo);
     if (hit) return hit;
   }
   return undefined;
