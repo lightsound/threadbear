@@ -162,7 +162,7 @@ function expand(p: string, home: string): string {
 
 // A login no turn can start on whatever its room: at its limit, signed
 // out (a turn on it would only fail: sign-in-state.ts), or its plan ended.
-export function loginOut(account: Account): boolean {
+function loginOut(account: Account): boolean {
   return !!account.usage?.blocked || !!account.signedOut || !!account.planEnded;
 }
 

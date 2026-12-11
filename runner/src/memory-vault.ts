@@ -44,21 +44,21 @@ const REPO = '~(?:-[A-Za-z0-9-]*)?';
 // A new global rule topic's name (propose_rule): a lowercase slug, so no two
 // differ only in case (a Mac's disk would take them for one file, Neon,
 // 1 Dec 2026). One approved before keeps the name it has.
-export const RULE_TOPIC_SLUG = /^[a-z0-9][a-z0-9_-]{0,59}$/;
+const RULE_TOPIC_SLUG = /^[a-z0-9][a-z0-9_-]{0,59}$/;
 
-export const VAULT_TIER1_PATH = new RegExp(`^(?:global/RULES\\.md|global/rules/${NAME}|projects/${PROJ}/(?:CREW|COORDINATOR)\\.md)$`);
-export const VAULT_TIER2_TOPIC_PATH = new RegExp(`^(?:global/topics/${NAME}|projects/${PROJ}/topics/${NAME}|repos/${REPO}/topics/${NAME})$`);
-export const VAULT_TIER2_PATH = new RegExp(
+const VAULT_TIER1_PATH = new RegExp(`^(?:global/RULES\\.md|global/rules/${NAME}|projects/${PROJ}/(?:CREW|COORDINATOR)\\.md)$`);
+const VAULT_TIER2_TOPIC_PATH = new RegExp(`^(?:global/topics/${NAME}|projects/${PROJ}/topics/${NAME}|repos/${REPO}/topics/${NAME})$`);
+const VAULT_TIER2_PATH = new RegExp(
   `^(?:global/MEMORY\\.md|global/topics/${NAME}|projects/${PROJ}/(?:GOALS|STATE|NOTES|MEMORY)\\.md|projects/${PROJ}/topics/${NAME}|repos/${REPO}/MEMORY\\.md|repos/${REPO}/topics/${NAME})$`,
 );
-export const VAULT_PATH = new RegExp(`^(?:${VAULT_TIER1_PATH.source.slice(1, -1)}|${VAULT_TIER2_PATH.source.slice(1, -1)})$`);
-export const MAX_VAULT_PATH = 220;
+const VAULT_PATH = new RegExp(`^(?:${VAULT_TIER1_PATH.source.slice(1, -1)}|${VAULT_TIER2_PATH.source.slice(1, -1)})$`);
+const MAX_VAULT_PATH = 220;
 // The global rules (RULES.md and rule topics) are written out as files CLIs
 // load (vault-rules.ts), with a first line added: room is kept for it under
 // what readers take.
 const GLOBAL_RULES_PATH = /^global\/(?:RULES\.md|rules\/[^/]+)$/;
 export const MAX_RULES_BODY = MAX_MEMORY_FILE - 1024;
-export function isGlobalRulesPath(rel: string): boolean {
+function isGlobalRulesPath(rel: string): boolean {
   return GLOBAL_RULES_PATH.test(rel);
 }
 const PROPOSAL_ID_RE = /^[0-9a-f]{12}-[A-Za-z0-9._-]+\.md$/;
@@ -76,7 +76,7 @@ const APPEND_CONTEXT = 'threadbear-memory-vault-append-v1\n';
 export type AppendProposal = { id: string; targetPath: string; lines: string[]; waiting: string[] };
 
 /** `current` with `lines` on its end, leaving out any line it has already. */
-export function appendLines(current: string, lines: string[]): string {
+function appendLines(current: string, lines: string[]): string {
   const have = new Set(current.split('\n').map((l) => l.trim()));
   const add: string[] = [];
   for (const l of lines) {
@@ -125,7 +125,7 @@ const VIEW_GUIDANCE = `Indexes below are files in that folder, each named in its
 export type VaultMemoryMode = 'full' | 'rules-only' | 'none';
 export type VaultRole = 'normal' | 'helper' | 'coordinator';
 
-export type VaultWriteOutcome = 'written' | 'proposed_tier1' | 'quarantined_offer' | 'rejected';
+type VaultWriteOutcome = 'written' | 'proposed_tier1' | 'quarantined_offer' | 'rejected';
 export type VaultWriteResult = { outcome: VaultWriteOutcome; path: string; reason: string };
 
 export type VaultWriteOpts = {
@@ -174,7 +174,7 @@ export type VaultBrief = { text: string; view?: string };
 
 export type LegacyProject = { id: string; title: string; goals: string; state: string; notes: string; archived?: boolean };
 
-export type VaultScope = 'global' | 'project' | 'repo';
+type VaultScope = 'global' | 'project' | 'repo';
 
 export type VaultFileSummary = {
   path: string;
@@ -207,7 +207,7 @@ export type VaultDreamerStatus = {
   pendingThreads: number;
 };
 
-export type MemoryVaultStatus = {
+type MemoryVaultStatus = {
   enabled: boolean;
   files: VaultFileSummary[];
   proposals: VaultProposalSummary[];
@@ -447,7 +447,7 @@ export function mergeIndexLines(base: string, extra: string): string {
 }
 
 /** Replaces the MEMORY.md line pointing at `topics/<slug>.md`, or adds `line` at the end. */
-export function upsertIndexLine(index: string, slug: string, line: string): string {
+function upsertIndexLine(index: string, slug: string, line: string): string {
   const lines = index.replace(/\r\n/g, '\n').trimEnd().split('\n');
   const at = lines.findIndex((l) => indexTargets(l).includes(`${slug}.md`));
   if (at >= 0) lines[at] = line;
@@ -522,7 +522,7 @@ function dirForSlug(slug: string, home: string): string | undefined {
  * named as Threadbear makes them (<repo>-threads/slot-<n> or /<id8>), goes
  * to <repo>; anything else keeps its own.
  */
-export function canonicalFolder(slug: string, folder: string, home: string): string {
+function canonicalFolder(slug: string, folder: string, home: string): string {
   const dir = dirForSlug(slug, home);
   if (dir) return repoFolderForCwd(dir, home) ?? folder;
   return /^(~-.+)-threads-(?:slot-\d+|[0-9a-f]{8})$/.exec(folder)?.[1] ?? folder;
@@ -2657,7 +2657,7 @@ export function memoryVaultMethods(deps: {
 // ---- the remember and propose_rule tools (threadbear-mcp.ts)
 
 export const MEMORY_TYPES = ['requirement', 'preference', 'implementation-choice', 'fact', 'gotcha'] as const;
-export type MemoryType = (typeof MEMORY_TYPES)[number];
+type MemoryType = (typeof MEMORY_TYPES)[number];
 
 /** The calling thread, as the tools see it (its ThreadSummary, and threadTaint of it). */
 export type MemoryThread = {
@@ -2666,8 +2666,8 @@ export type MemoryThread = {
   projects: { id: string; title: string }[];
   taint?: ThreadTaint;
 };
-export type RememberArgs = { scope: VaultScope; project?: string; topic: string; type: MemoryType; hook: string; text: string };
-export type ProposeRuleArgs = { scope: 'global' | 'project'; project?: string; topic?: string; rule: string };
+type RememberArgs = { scope: VaultScope; project?: string; topic: string; type: MemoryType; hook: string; text: string };
+type ProposeRuleArgs = { scope: 'global' | 'project'; project?: string; topic?: string; rule: string };
 
 // A rule a thread's agent proposed with propose_rule, for the card its turn
 // ends with (rule-cards.ts): the proposal's id, and the project whose crew

@@ -229,7 +229,7 @@ export function approvalTitle(name: string, input: Record<string, unknown>, find
 
 // How long end_turn waits for its own call to reach the thread's events
 // before judging the turn (below).
-export const LAND_WAIT_MS = 1000;
+const LAND_WAIT_MS = 1000;
 // The most of one brief field's changed lines shown to the card reviewer
 // (briefChanges).
 const BRIEF_DIFF_MAX = 20_000;
@@ -3206,7 +3206,7 @@ function clip(text: string, max = 2000): string {
 // The app draws a picture at most this many pixels a side as it is (the
 // GPU's texture limit); a bigger one is shrunk to fit, so a full-page phone
 // shot 18,000 px tall loses detail (desktop/gpui/src/fit_picture.rs, 20 Nov).
-export const SHOT_MAX_SIDE = 16384;
+const SHOT_MAX_SIDE = 16384;
 
 // What show_options adds to its answer: each option's note is read in the
 // review window, under its pictures at reading size, so the reply needn't
@@ -3216,10 +3216,10 @@ export const SHOT_MAX_SIDE = 16384;
 // reviewPage experiment); on 21 Nov he went back to the window, with the
 // words under the picture. In the tool's answer, not its description, so it
 // costs nothing until used.
-export const REVIEW_NOTE = " The user reads each option's note under its pictures in the review window, and picks there, so don't list or describe the options again in your reply: say they're up and anything that isn't about one option. An ask that links the review needs no answers of its own.";
+const REVIEW_NOTE = " The user reads each option's note under its pictures in the review window, and picks there, so don't list or describe the options again in your reply: say they're up and anything that isn't about one option. An ask that links the review needs no answers of its own.";
 
 // A line for show_options' answer naming the shots over SHOT_MAX_SIDE.
-export function oversizeShotsNote(review: { options: { id: string; image: ImageRef; shots?: { image: ImageRef }[] }[] }): string {
+function oversizeShotsNote(review: { options: { id: string; image: ImageRef; shots?: { image: ImageRef }[] }[] }): string {
   const big = review.options.flatMap(option => (option.shots ?? [{ image: option.image }]).map((shot, i) => ({ option: option.id, i, image: shot.image })))
     .filter(({ image }) => (image.width ?? 0) > SHOT_MAX_SIDE || (image.height ?? 0) > SHOT_MAX_SIDE);
   if (!big.length) return '';

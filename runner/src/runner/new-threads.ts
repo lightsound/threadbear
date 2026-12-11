@@ -38,7 +38,7 @@ export const BOX_THREAD_LOST_NOTE = "This thread's earlier messages are gone: it
 // mode, as for one another Mac's thread asked for (fromThread). A
 // schedule's: the mode it starts the thread at, as its maker was allowed
 // to set it. Mike's own and the runner's: none.
-export function startCeiling(params: { origin?: MessageOrigin; startedBy?: ThreadStartedBy; creatorMode?: PermissionMode; fromThread?: true }, mode: PermissionMode): { scheduleStartCeiling?: PermissionMode } {
+function startCeiling(params: { origin?: MessageOrigin; startedBy?: ThreadStartedBy; creatorMode?: PermissionMode; fromThread?: true }, mode: PermissionMode): { scheduleStartCeiling?: PermissionMode } {
   const own = ceilingMode(mode);
   if (params.creatorMode !== undefined) return { scheduleStartCeiling: higherMode(ceilingMode(params.creatorMode), own) };
   if (params.fromThread || params.origin === 'schedule' || params.startedBy?.kind === 'thread' || params.startedBy?.kind === 'schedule') return { scheduleStartCeiling: own };

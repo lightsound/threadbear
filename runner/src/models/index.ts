@@ -31,7 +31,7 @@ export type ModelJob = 'classify' | 'extract' | 'summarize' | 'generate' | 'deci
 export const HAIKU = 'claude-haiku-5-5';
 export const OPUS = 'claude-opus-5-5';
 
-export const ROUTES: Record<ModelJob, string> = {
+const ROUTES: Record<ModelJob, string> = {
   classify: HAIKU,
   extract: HAIKU,
   summarize: HAIKU,
@@ -65,7 +65,7 @@ export type GenerateParams = Common & { prompt: string; system?: string; maxToke
 export type ModelSettings = { privateFolders: string[]; pool?: string | null; providers?: Provider[] | null };
 
 // What the Models layer needs of the runner.
-export type PoolHost = {
+type PoolHost = {
   // The pool and its logins this runner can use, with their room as the
   // runner knows it; undefined when there's no pool by that id.
   pool(id: string): { pool: Pool; accounts: Account[] } | undefined;
@@ -96,7 +96,7 @@ export type ModelsOptions = {
 // process, so only a few at once.
 const POOL_TIMEOUT_MS = 60_000;
 const POOL_MAX_IN_FLIGHT = 2;
-export const DEFAULT_POOL = 'claude';
+const DEFAULT_POOL = 'claude';
 
 // A folder in the list, or anywhere under one.
 export function isPrivate(cwd: string, folders: string[]): boolean {

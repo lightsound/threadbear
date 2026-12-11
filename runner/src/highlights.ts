@@ -15,8 +15,8 @@ import { replaceLinks, trimEndOf } from './linear-text.ts';
 import type { CiRun } from './ci-runs.ts';
 import { isLocalPath } from './platform.ts';
 
-export type HighlightKind = 'file' | 'link' | 'pr' | 'commit';
-export type HighlightHow = 'pinned' | 'written' | 'opened' | 'mentioned' | 'created' | 'committed';
+type HighlightKind = 'file' | 'link' | 'pr' | 'commit';
+type HighlightHow = 'pinned' | 'written' | 'opened' | 'mentioned' | 'created' | 'committed';
 
 export type Highlight = {
   id: string;
@@ -66,11 +66,11 @@ export type Dispatch = { seq: number; workflow: string; ref?: string; repo?: str
 const DISPATCHES_KEPT = 20;
 
 export const HIGHLIGHTS_KEPT = 80;
-export const EDITED_KEPT = 200;
+const EDITED_KEPT = 200;
 const REMOVED_KEPT = 200;
 
 // What Mike would open to look at, rather than code.
-export const REVIEW_EXTENSIONS = new Set(['.md', '.markdown', '.html', '.htm', '.pdf', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.heic', '.mp4', '.mov', '.m4v', '.webm', '.csv', '.txt']);
+const REVIEW_EXTENSIONS = new Set(['.md', '.markdown', '.html', '.htm', '.pdf', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.heic', '.mp4', '.mov', '.m4v', '.webm', '.csv', '.txt']);
 
 export function emptyHighlights(): HighlightState {
   return { seq: 0, items: [], edited: [] };
@@ -469,7 +469,7 @@ export function commitsIn(text: string): { branch: string; sha: string; message:
 
 // `456680b Find one episode` (or `456680b (HEAD -> main) Find…`) from
 // `git log --oneline`.
-export function onelineCommits(text: string): { branch?: string; sha: string; message: string }[] {
+function onelineCommits(text: string): { branch?: string; sha: string; message: string }[] {
   const out: { branch?: string; sha: string; message: string }[] = [];
   for (const m of text.matchAll(/^([0-9a-f]{7,12})(?: \(([^)]*)\))? (.+)$/gm)) {
     const head = /HEAD -> ([^,)\s]+)/.exec(m[2] ?? '');
@@ -482,7 +482,7 @@ export function onelineCommits(text: string): { branch?: string; sha: string; me
 
 // The branches a push command names: `git push -u origin feat` and
 // `git push origin HEAD:feat`. Not `HEAD` alone, which says nothing.
-export function pushArgBranches(command: string): string[] {
+function pushArgBranches(command: string): string[] {
   const out: string[] = [];
   for (const m of command.matchAll(/\bgit\b(?:\s+-C\s+\S+)?\s+push\b([^;&|\n]*)/g)) {
     const words = shellWords(m[1]!.trim()).filter((w) => !w.startsWith('-'));

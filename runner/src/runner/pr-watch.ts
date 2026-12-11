@@ -19,7 +19,7 @@ const LOOK_MS = 60_000;
 const FIRST_LOOK_MS = 2_000;
 // Where the user can keep their own auto-fix rules; the fix message points
 // the thread at it when it's there.
-export const RULES_FILE = path.join(os.homedir(), '.threadbear', 'pr-auto-fix.md');
+const RULES_FILE = path.join(os.homedir(), '.threadbear', 'pr-auto-fix.md');
 
 export const prWatchPart = {
   prWatchFile(this: Runner): string {

@@ -33,10 +33,10 @@ export type QueuedSend = { helperRunId?: string; beforeMessage?: true; retryAfte
 // `ceiling`: the most access the starter may have when it's passed on
 // (runner/ceiling.ts).
 // `outside`: written while its sender read an email (runner/outside.ts).
-export type HeldReport = { from: string; text: string; at: string; ceiling?: PermissionMode; outside?: string };
+type HeldReport = { from: string; text: string; at: string; ceiling?: PermissionMode; outside?: string };
 // An email kept for a thread's next turn (runner/mail.ts).
 export type HeldMail = { text: string; at: string };
-export type PressNote = { id: string; line: string; told?: { seq: number; inFlight?: boolean } };
+type PressNote = { id: string; line: string; told?: { seq: number; inFlight?: boolean } };
 
 // A thread's press notes as read from disk, where another runner may have
 // written them (a moved thread's thread.json is the old runner's word):
@@ -46,7 +46,7 @@ export type PressNote = { id: string; line: string; told?: { seq: number; inFlig
 // Nov 2026, finding 96).
 const MAX_PRESSES = 20 + 200;
 const MAX_PRESS_LINE = 2000;
-export function cleanPresses(raw: unknown): PressNote[] | undefined {
+function cleanPresses(raw: unknown): PressNote[] | undefined {
   if (!Array.isArray(raw)) return undefined;
   const out: PressNote[] = [];
   for (const p of raw.slice(-MAX_PRESSES)) {
@@ -572,7 +572,7 @@ export function cutOut(rec: Pick<ThreadRecord, 'rewinds' | 'withheldSeqs'>, seq:
   return (rec.rewinds?.some((r) => seq >= r.from && seq <= r.to) ?? false) || (rec.withheldSeqs?.includes(seq) ?? false);
 }
 
-export type ThreadProjectRecord = Omit<ThreadProject, 'title'>;
+type ThreadProjectRecord = Omit<ThreadProject, 'title'>;
 
 // A sub-agent as the summary shows it, plus where its transcript is: the
 // thread can change folder, account or session after it ran.

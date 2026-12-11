@@ -32,7 +32,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { untrustedGit, untrustedGitEnv, verifiedGitBlob, verifyGitObjects } from './safe-git.ts';
 
-export const FORMAT_LIST = '.git-blame-ignore-revs';
+const FORMAT_LIST = '.git-blame-ignore-revs';
 
 export type FormatEntry = {
   subject: string;
@@ -112,7 +112,7 @@ function cleanEnv(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
 // Why a release can't be merged here as its id names it, or undefined: the
 // checkout has replacement refs or grafts (scripts/merge-preview.sh says
 // the same).
-export async function substitutes(cwd: string): Promise<string | undefined> {
+async function substitutes(cwd: string): Promise<string | undefined> {
   const listed = await git(cwd, ['for-each-ref', '--count=1', '--format=%(refname)', 'refs/replace/']);
   const found = await git(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
   // A look that fails can't say there are none (git older than 2.31 has no
@@ -705,7 +705,7 @@ export async function formatChanges(cwd: string, base: string, tip: string): Pro
 
 // --------------------------------------------------------------- a branch with one
 
-export type Untrusted = { commit: string; subject: string; command: string; why: 'unlisted' | 'config' };
+type Untrusted = { commit: string; subject: string; command: string; why: 'unlisted' | 'config' };
 
 export type Remade =
   | { ok: true; tip: string; remade: string[]; notes: string[] }
@@ -834,7 +834,7 @@ const IDENT = { GIT_AUTHOR_NAME: 'format', GIT_AUTHOR_EMAIL: 'format@localhost',
 // base (whose parent is the real base), so an ordinary `git rebase --onto
 // <onto> <first>` puts them on `onto` with conflicts a person can sort out
 // as usual. Returns the formatted base and tip.
-export async function formattedChain(cwd: string, base: string, tip: string, formatter: TreeFormatter): Promise<{ first: string; tip: string; notes: string[]; copies: Map<string, string> }> {
+async function formattedChain(cwd: string, base: string, tip: string, formatter: TreeFormatter): Promise<{ first: string; tip: string; notes: string[]; copies: Map<string, string> }> {
   const notes: string[] = [];
   const baseTree = (await formatter.format(await out(cwd, ['rev-parse', `${base}^{tree}`]))).tree;
   const first = await out(cwd, ['commit-tree', baseTree, '-p', base, '-m', `Formatted copy of ${short(base)} (replay-over-format.sh)`]);

@@ -13,7 +13,7 @@ import { isSpace, seeker } from './linear-text.ts';
 import { imageBudget } from './image-budget.ts';
 
 // A picture bigger than this stays on the Mac.
-export const SHARE_IMAGE_BYTES = 10 * 1024 * 1024;
+const SHARE_IMAGE_BYTES = 10 * 1024 * 1024;
 
 export type ShareImage = {
   seq: number;
@@ -33,7 +33,7 @@ const TYPES: Record<string, string> = {
 };
 
 // The media type a browser can show for a file name, or undefined.
-export function imageType(file: string): string | undefined {
+function imageType(file: string): string | undefined {
   const ext = file.toLowerCase().match(/\.([a-z0-9]+)$/)?.[1];
   return ext ? TYPES[ext] : undefined;
 }
@@ -357,7 +357,7 @@ export function pastedImagesInEvent(e: PersistedEvent): ReplyImage[] {
 // and spaces) with markup, and a tag a page has near the top. An agent can
 // name any file .html, so this keeps a key or a binary from going up as one.
 const PAGE_TAGS = /<(!doctype\s+html|html|head|body|meta|title|style|script|canvas|svg|div|main|link)[\s>/]/i;
-export function sniffPage(bytes: Uint8Array): boolean {
+function sniffPage(bytes: Uint8Array): boolean {
   if (bytes.includes(0)) return false;
   let text: string;
   try {

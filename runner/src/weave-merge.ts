@@ -265,7 +265,7 @@ export function weaveMergeArgs(
   };
 }
 
-export type WeaveOutcome = 'resolved' | 'conflict' | 'fallback';
+type WeaveOutcome = 'resolved' | 'conflict' | 'fallback';
 
 export type WeaveLogBuffer = {
   driver: MergeDriverOption;

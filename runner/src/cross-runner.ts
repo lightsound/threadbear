@@ -22,7 +22,7 @@ import { wasNotSent } from './relay.ts';
 // request rather than a tool's approval.
 export const START_CARD = 'threadbear.start_thread';
 // How long the asking agent waits for Mike before the card expires.
-export const REQUEST_WAIT_MIN = 60;
+const REQUEST_WAIT_MIN = 60;
 
 // `askerMode`: the asking thread's mode as its card was shown, for the
 // ceiling of the replies (ceilingFor); never sent on.

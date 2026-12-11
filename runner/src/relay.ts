@@ -111,8 +111,7 @@ const HIBERNATE_MS = 120_000;
 // (convex/sync.ts MAX_COMMAND_FILES), as a phone's may.
 const MAX_PICTURES = 6;
 // The backend that takes them (convex/relay.ts commandPictures); an older
-// one drops them and sends the words alone. sync.ts RELAY_PICTURES_API_VERSION,
-// not imported so this module doesn't load the whole sync.
+// one drops them and sends the words alone.
 const PICTURES_API = 63;
 // The backend that keeps an agent's mark on a send (convex/relay.ts
 // commandArgs, `by: "agent"`); an older one drops it, and that runner takes
@@ -228,7 +227,7 @@ export type RelayRow = {
   wakeReason?: string;
   at: string;
 };
-export type RowButton = { id: string; title: string; kind: 'start' | 'send'; target?: string; pressedThreadId?: string; failed?: string };
+type RowButton = { id: string; title: string; kind: 'start' | 'send'; target?: string; pressedThreadId?: string; failed?: string };
 type Page = { messages: RelayRow[]; hasMore: boolean };
 // One picture pasted into a message there: `n` is which, `path` where it is
 // on that runner's Mac, `url` its file in file storage.
@@ -413,7 +412,7 @@ export type RelaySource = {
 // A picture the app imported for a message (media.import), read only from
 // this runner's inbox, so a client can't have any other file here posted to
 // Convex by naming it.
-export type ReadPicture = (file: string) => { bytes: Uint8Array; mediaType: string } | { skip: string };
+type ReadPicture = (file: string) => { bytes: Uint8Array; mediaType: string } | { skip: string };
 export type RelayDeps = {
   // The backend, with the owner key; undefined while sync is off or the
   // backend is older than API 44 (sync.ts relaySource).
@@ -452,7 +451,7 @@ const TOOL_NAMES: Record<string, string> = { command: 'Bash', read: 'Read', edit
  * sending it back (Codex's review, 12 Nov), and a guess given to the app
  * can't be taken back.
  */
-export function planOutcome(plan: RelayRow, newerPlan: boolean): 'go' | 'revise' | undefined {
+function planOutcome(plan: RelayRow, newerPlan: boolean): 'go' | 'revise' | undefined {
   if (plan.planDecision) return plan.planDecision;
   return newerPlan ? 'revise' : undefined;
 }
@@ -2915,7 +2914,7 @@ function describe(method: string): string {
 // A thread's reply buttons as the app's buttons.list has them, from its rows:
 // the newest row's state of each, oldest first. A row only names the kind
 // and where it goes, so `start`/`send` carry that and no brief.
-export function buttonsOf(rows: RelayRow[]): Record<string, unknown>[] {
+function buttonsOf(rows: RelayRow[]): Record<string, unknown>[] {
   const out = new Map<string, Record<string, unknown>>();
   for (const r of [...rows].sort((a, b) => a.seq - b.seq)) {
     for (const b of r.buttons ?? []) {

@@ -73,7 +73,7 @@ const CALL_ENTRIES = 500;
 export const SYNC_COALESCE_MS = 2000;
 export const HEARTBEAT_MS = 60_000;
 // How many heartbeats a finishCommand that failed is tried again with.
-export const FINISH_TRIES = 60;
+const FINISH_TRIES = 60;
 // How often other runners' usage readings are read (followSharedUsage).
 export const SHARED_USAGE_POLL_MS = 5 * 60_000;
 // Threads per upsert mutation, and messages per append.
@@ -102,7 +102,7 @@ export function prependAll<T>(target: T[], items: readonly T[]): void {
   appendAll(target, items);
   appendAll(target, rest);
 }
-export const MESSAGE_BATCH = 100;
+const MESSAGE_BATCH = 100;
 // A message longer than this is cut on the phone; the Mac has it all.
 export const MESSAGE_CHARS = 8000;
 // A login's note (role "note") is a sentence or two of the runner's.
@@ -144,7 +144,7 @@ export const SETTLE_MS = 20_000;
 // linkSent's "the mirror's link isn't known": never a slug.
 const LINK_UNKNOWN = '?';
 // How often a row whose thread's messages are held for it is tried again.
-export const ROW_RETRY_MS = 60_000;
+const ROW_RETRY_MS = 60_000;
 // How often what's been sent is saved (sync-cache.ts), and on stopping.
 const CACHE_SAVE_MS = 30_000;
 const BACKOFF_MIN_MS = 5000;
@@ -154,7 +154,7 @@ const POST_TIMEOUT_MS = 15_000;
 const PICTURES_PAUSE_MS = 10 * 60_000;
 const ALL: ('inbox' | 'snoozed' | 'archived')[] = ['inbox', 'snoozed', 'archived'];
 
-export type SyncConfig = {
+type SyncConfig = {
   enabled: boolean;
   url?: string;
   site?: string;
@@ -198,14 +198,14 @@ export const LIST_PAGES_API_VERSION = 128;
 // runner key's most) at 64 a page is 47, and the main Mac's are its own.
 const MAX_LIST_PAGES = 1_000;
 const OLD_BACKEND = Symbol('a backend from before list pages');
-export const SCHEDULE_SAFE_SAVE_API_VERSION = 127;
-export const MOVE_LOOKUP_API_VERSION = 127;
+const SCHEDULE_SAFE_SAVE_API_VERSION = 127;
+const MOVE_LOOKUP_API_VERSION = 127;
 // From this one project tasks live in Convex (project-tasks-store.ts).
-export const PROJECT_TASKS_API_VERSION = 122;
+const PROJECT_TASKS_API_VERSION = 122;
 // Schedule saves, deletes, run requests and claims compare execution
 // authority in the backend transaction.
-export const SCHEDULE_AUTHORITY_API_VERSION = 120;
-export const PHONE_VIDEOS_API_VERSION = 114;
+const SCHEDULE_AUTHORITY_API_VERSION = 120;
+const PHONE_VIDEOS_API_VERSION = 114;
 // From this one an approval card on the thread's row carries `reason`, what
 // made it ask (Auto's safety check, a rule, a hook), so the phones and the
 // website say why as the Mac does (Ville's fork, 16 Nov 2026). An older
@@ -216,7 +216,7 @@ const ARTIFACTS_API_VERSION = 109;
 const ARTIFACT_DATA_API_VERSION = 123;
 // sync:artifactDataWatch: an open Data view follows its page's rows.
 const ARTIFACT_WATCH_API_VERSION = 125;
-export const INDEX_POOL_API_VERSION = 101;
+const INDEX_POOL_API_VERSION = 101;
 export const COORDINATORS_API_VERSION = 102;
 export const NEXT_PICK_API_VERSION = 103;
 // From this one an account can carry `resetHint` and `usage.resets` (with its
@@ -249,27 +249,25 @@ const HELD_NOTES = 200;
 // From this one sync:sharedThreads lists a runner's rows shared by link, which
 // it checks against its own threads on every start and every
 // SHARE_RECONCILE_MS (reconcileShares).
-export const SHARED_THREADS_API_VERSION = 60;
+const SHARED_THREADS_API_VERSION = 60;
 // How often the shared rows are checked again while the runner keeps running:
 // a stop or a delete the mirror missed doesn't wait for the next start.
-export const SHARE_RECONCILE_MS = 60 * 60_000;
+const SHARE_RECONCILE_MS = 60 * 60_000;
 // From this one a runner key's archived threads stay in the sidebar table, so
 // those an older backend dropped go again, once (thread-index.ts resendArchived).
-export const ARCHIVED_INDEX_API_VERSION = 54;
+const ARCHIVED_INDEX_API_VERSION = 54;
 // From this one the main Mac reads and steers other runners' threads through
 // the backend (convex/relay.ts): commands can be `interrupt` or `call`, and a
 // pending approval carries its event's seq (docs/protocol/runners.md, "Other
 // runners' threads through the backend").
-export const RELAY_API_VERSION = 44;
-// Pictures in a message to another runner's thread (relay.ts, relay:queueCommand's images).
-export const RELAY_PICTURES_API_VERSION = 63;
+const RELAY_API_VERSION = 44;
 // From this one a user's message row says how many pictures it came with
 // (`pictures`), and the main Mac's relay reads them (relay:picturesAtSeqs),
 // so another Mac shows them without guessing from the words.
 export const MESSAGE_PICTURES_API_VERSION = 87;
 // From this one a user's message row carries the asks it answered
 // (`answers`), so the phone draws them as answers, as the Mac does.
-export const MESSAGE_ANSWERS_API_VERSION = 89;
+const MESSAGE_ANSWERS_API_VERSION = 89;
 // From this one a runner's own message row says why it sent it
 // (`wakeReason`), so the phones, the website and another Mac head its note
 // as this Mac does ("Sent by the runner: codex answered").
@@ -286,23 +284,23 @@ export const MAC_RUNNER_STATS_API_VERSION = 46;
 // its threads' login. An older backend's validator would turn it down.
 export const SCHEDULE_POOLS_API_VERSION = 36;
 // From this one an owned schedule can carry `check`.
-export const SCHEDULE_CHECK_API_VERSION = 51;
+const SCHEDULE_CHECK_API_VERSION = 51;
 // From this one it can carry `checkTimeoutSecs` too.
-export const SCHEDULE_CHECK_TIMEOUT_API_VERSION = 55;
+const SCHEDULE_CHECK_TIMEOUT_API_VERSION = 55;
 // From this one it can carry `provider`, the kind of login in its pool.
 export const SCHEDULE_PROVIDER_API_VERSION = 97;
 // From this one it can carry `starThreads`: each new thread starts starred.
 export const SCHEDULE_STAR_API_VERSION = 100;
 export const SCHEDULE_MODEL_FALLBACK_API_VERSION = 115;
 // Pools shared between runners: the pools table (shared-pools.ts).
-export const SHARED_POOLS_API_VERSION = 38;
+const SHARED_POOLS_API_VERSION = 38;
 // From this one sync:pools gives other runners' keys a member that has an
 // email and a runner id too, so a login sharing its email with another
 // here can be saved by id (pools.ts memberOf, issue 18).
-export const POOL_PINS_API_VERSION = 75;
-export const POOL_BACKUPS_API_VERSION = 111;
+const POOL_PINS_API_VERSION = 75;
+const POOL_BACKUPS_API_VERSION = 111;
 // Other runners' usage readings of the same logins (sync:sharedUsage).
-export const SHARED_USAGE_API_VERSION = 39;
+const SHARED_USAGE_API_VERSION = 39;
 // From this one the backend scrubs secrets again before storing what a runner
 // sends (convex/redaction.ts). A runner scrubs first either way.
 // From this one the backend takes tool output (sync:appendBodies) and a `picture`
@@ -325,7 +323,7 @@ export const SCRUB_API_VERSION = 47;
 export const SHARED_USAGE_OTHERS_API_VERSION = 48;
 // From this one the scheduler follows only the schedules written since it last
 // heard (sync:schedulesSince), rather than the whole table on every change.
-export const SCHEDULES_FOLLOW_API_VERSION = 48;
+const SCHEDULES_FOLLOW_API_VERSION = 48;
 export function sharedUsageArgs<K>(key: K, runnerId: string | undefined, backend: number): { key: K; runnerId?: string } {
   // An older backend's validator would turn the extra argument down.
   return runnerId && backend >= SHARED_USAGE_OTHERS_API_VERSION ? { key, runnerId } : { key };
@@ -334,7 +332,7 @@ export function sharedUsageArgs<K>(key: K, runnerId: string | undefined, backend
 // turn's next steps, and a message row can be `summary` (end_turn's
 // bullets), so the phone shows end-of-turn cards. An older backend's
 // validators would turn the write down, so it gets them without.
-export const ASKS_API_VERSION = 14;
+const ASKS_API_VERSION = 14;
 // From this one an ask on that card keeps its optionNotes (what each answer
 // does), so the relay's card on a Mac draws them; an older backend's
 // validator doesn't know the field, so it gets the asks without.
@@ -356,7 +354,7 @@ export const SCHEDULES_API_VERSION = 9;
 // older backend's validator would turn the heartbeat down.
 export const RUNNER_ICON_API_VERSION = 11;
 // From this one there's the sidebar table (thread-index.ts).
-export const THREAD_INDEX_API_VERSION = 12;
+const THREAD_INDEX_API_VERSION = 12;
 // From this one a thread's row carries `woke` (back from hibernating, not
 // opened yet), for the phone's "Woke up". An older backend's validator
 // would turn the row down, so it goes without.
@@ -380,7 +378,7 @@ export const STARTED_BY_API_VERSION = 22;
 
 // From this one a threadIndex row carries `startedBy` too, for the Mac's
 // byline on another runner's threads.
-export const INDEX_STARTED_BY_API_VERSION = 23;
+const INDEX_STARTED_BY_API_VERSION = 23;
 
 // From this one the pictures in agents' replies and pinned pictures go to
 // file storage for the phone, for every thread (sync:addReplyImage).
@@ -400,21 +398,21 @@ export const LINKS_API_VERSION = 28;
 // The other runners' rows can be watched from where the last answer left off
 // (sync:otherRunnersList and sync:threadIndexSince), rather than read whole
 // on every change.
-export const INDEX_SINCE_API_VERSION = 29;
+const INDEX_SINCE_API_VERSION = 29;
 // sync:runnerOrder and sync:setRunnerOrder, for the Mac's Settings > Runners.
-export const RUNNER_ORDER_API_VERSION = 58;
+const RUNNER_ORDER_API_VERSION = 58;
 // sync:starredModels and sync:setStarredModels, for model picker favourites shared across Mac and phones.
 export const STARRED_MODELS_API_VERSION = 116;
 // sync:userPrefs and sync:setUserPrefs, for cross-device user preferences (recentSlash, lastPicker, accent, dictationWords).
 export const USER_PREFS_API_VERSION = 118;
 export const MAX_STARRED_MODELS = 100;
-export const MAX_STARRED_MODEL_LEN = 200;
+const MAX_STARRED_MODEL_LEN = 200;
 
-export const USER_PREF_ACCENTS = ['system', 'fur', 'honey', 'berry', 'rose', 'plum', 'sky', 'moss', 'slate'] as const;
+const USER_PREF_ACCENTS = ['system', 'fur', 'honey', 'berry', 'rose', 'plum', 'sky', 'moss', 'slate'] as const;
 const USER_PREF_ACCENT_SET = new Set<string>(USER_PREF_ACCENTS);
 const USER_PREF_FIELDS = ['recentSlash', 'lastPicker', 'accent', 'dictationWords'] as const;
 
-export type LastPickerPrefs = {
+type LastPickerPrefs = {
   poolId?: string;
   poolProviders?: Record<string, string>;
   models?: Record<string, string>;
@@ -507,9 +505,9 @@ export function validStarredModelKey(key: unknown): key is string {
   return sep > 0 && sep < key.length - 1;
 }
 // Virtual runners from the Mac (docs/virtual-runners.md, slice 5): boxes:runnerServices to watch, startThread with cwd, cloud tokens' states.
-export const VIRTUAL_RUNNERS_API_VERSION = 94;
+const VIRTUAL_RUNNERS_API_VERSION = 94;
 // Moving a thread to another runner (convex/moves.ts).
-export const MOVES_API_VERSION = 64;
+const MOVES_API_VERSION = 64;
 // sync:takeCommand takes `attempt`, and relay:decideRequest `claim`, so a take
 // or a claim whose answer was lost can ask again.
 export const COMMAND_ATTEMPT_API_VERSION = 85;
@@ -521,7 +519,7 @@ export const PROJECTS_DIFF_API_VERSION = 30;
 export const NOTES_APART_API_VERSION = 50;
 // Since this API: sync:upsertAccounts, one account's usage moving rewrites
 // that account rather than all of them; a heartbeat says firstSeen.
-export const ACCOUNTS_DIFF_API_VERSION = 37;
+const ACCOUNTS_DIFF_API_VERSION = 37;
 // From this one a thread's row carries `asked`, what Mike last said to it,
 // for the phone's row. An older backend's validator would turn the row
 // down, so it goes without.
@@ -532,7 +530,7 @@ export const ASKED_API_VERSION = 31;
 export const WAKE_NOTE_API_VERSION = 49;
 // From this one a threadIndex row carries `asked` too, for the Mac's
 // "You: ..." under another runner's threads.
-export const INDEX_ASKED_API_VERSION = 32;
+const INDEX_ASKED_API_VERSION = 32;
 // From this one the first message row of a turn the CLI started itself, as
 // background work finished, carries `wokeBy`, what finished, for the
 // phone's "6 min later · Mine the repo finished" divider. An older
@@ -554,10 +552,10 @@ export const SECRETS_API_VERSION = 35;
 // From this one a runner reports its machine's figures while someone's watching
 // (runner-stats.ts), and its heartbeat carries `pressure`; an older backend's
 // validator would turn the heartbeat down.
-export const RUNNER_STATS_API_VERSION = 45;
+const RUNNER_STATS_API_VERSION = 45;
 // From this one a heartbeat can carry `followProblem` (follow-origin.ts); an
 // older backend's validator would turn the heartbeat down.
-export const FOLLOW_PROBLEM_API_VERSION = 67;
+const FOLLOW_PROBLEM_API_VERSION = 67;
 // From this one a heartbeat can carry `updateFailed`, a following machine's
 // failed update for the main Mac to fix (fix-update.ts), and the main key
 // reads it with the other runners' rows. An older backend's validator would
@@ -593,19 +591,19 @@ export const KEYWORDS_API_VERSION = 74;
 // another Mac's composer shows its real access (it showed Full access for
 // every other runner's thread, 18 Nov 2026). An older backend's validator
 // would turn the row down, so it goes without.
-export const INDEX_MODE_API_VERSION = 88;
+const INDEX_MODE_API_VERSION = 88;
 // From this one addReplyImage takes a live page (text/html,
 // docs/live-pages-design) and the phone's pictures say their type. An older backend
 // would turn the row down.
 export const LIVE_PAGES_API_VERSION = 95;
 // From this one addReplyImage takes a design review's sound (audio types,
 // with a review: src), so a review's videos and sounds go up for the phone.
-export const REVIEW_MEDIA_API_VERSION = 106;
+const REVIEW_MEDIA_API_VERSION = 106;
 // From this one a thread's row and its threadIndex row carry `waitState`
 // (docs/protocol/needs-you.md, "Wait state"), and a thread waiting on its own
 // work is in view "inbox" though hibernating, as it's drawn under Running.
 // An older backend's validator would turn the row down, so it goes without.
-export const WAIT_STATE_API_VERSION = 99;
+const WAIT_STATE_API_VERSION = 99;
 // How far back a start looks for pictures, as new ones go up as they come.
 // Reading a whole log for each thread is too much to do for all of them on
 // every start, and it's the threads in use that Mike opens on the phone.
@@ -741,21 +739,21 @@ export type PhoneAsk = { action: string; why?: string; reply?: string; options?:
 
 // A text message, or one line for a tool call (role "tool", since backend
 // API 2): what the phone and the website show of a thread.
-export type WokeByDoc = { kind: string; description: string };
+type WokeByDoc = { kind: string; description: string };
 export type MessageDoc = { threadId: string; seq: number; role: 'user' | 'assistant' | 'tool' | 'note'; text: string; origin?: string; toolKind?: string; summary?: true; plan?: true; planDecision?: 'go' | 'revise'; turn?: string; wokeBy?: WokeByDoc[]; buttons?: MessageButton[]; pictures?: number; answers?: AskAnswer[]; wakeReason?: string; at: string; pagedAt?: number };
 // A reply button as a message row carries it (API 59): enough to draw it
 // and say where it goes, never its brief or message, which stay on the Mac.
 // target: the new thread's folder name, or the title of the thread it messages.
-export type MessageButton = { id: string; title: string; kind: 'start' | 'send'; target?: string; pressedThreadId?: string; failed?: string };
+type MessageButton = { id: string; title: string; kind: 'start' | 'send'; target?: string; pressedThreadId?: string; failed?: string };
 
 // The button ids an assistant message links, as [title](button:<id>).
-export function linkedButtonIds(text: string): string[] {
+function linkedButtonIds(text: string): string[] {
   const ids = new Set<string>();
   for (const m of text.matchAll(/\]\(button:([a-z0-9]{8})\)/g)) ids.add(m[1]!);
   return [...ids];
 }
 
-export function messageButton(b: ReplyButton): MessageButton {
+function messageButton(b: ReplyButton): MessageButton {
   const target = b.start ? path.basename(b.start.cwd) : b.send?.threadTitle;
   return {
     id: b.id,
@@ -1041,7 +1039,7 @@ export const MISSING_GRACE_MS = 2 * 60_000;
 // What tb status and the app say while the backend turns this runner's
 // key down (keyRejected). Every minute's heartbeat is still tried, so it
 // clears by itself if the old key comes back.
-export const KEY_REJECTED =
+const KEY_REJECTED =
   "The Convex backend turned down this runner's key (bad runner key), so nothing here reaches the phone or the other runners. The main key was probably rotated (tb runner rotate-owner) while this runner still had a copy, or its runner key was revoked. On the main Mac, give it its own: tb runner add <name> --ssh <this host> --id <this runner's id> --replace. It restarts onto the new key by itself.";
 
 // "bad runner key" (convex/lib.ts runnerAuth): kind auth, in the error's
@@ -1133,7 +1131,7 @@ export function convexUploader(fetchFn: typeof fetch = fetch): Upload {
 
 // A photo the phone sent, from file storage. Capped so a bad upload can't
 // fill the disk: the phone sends JPEGs of a few MB at most.
-export function convexDownloader(fetchFn: typeof fetch = fetch): Download {
+function convexDownloader(fetchFn: typeof fetch = fetch): Download {
   return async (url) => {
     const res = await fetchFn(url, { signal: AbortSignal.timeout(POST_TIMEOUT_MS) });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -1147,7 +1145,7 @@ const VIDEO_CHUNK_TIMEOUT_MS = 2 * 60_000;
 const MAX_PHONE_VIDEOS = 6;
 const MAX_PHONE_VIDEO_CHUNKS = 12;
 
-export function phoneVideoDownloader(fetchFn: typeof fetch = fetch): Download {
+function phoneVideoDownloader(fetchFn: typeof fetch = fetch): Download {
   return async (url) => {
     const problem = credentialUrlProblem(url);
     if (problem) throw new Error(`The video chunk URL ${problem}.`);
@@ -1301,7 +1299,7 @@ export function holdAllowIfScrubbed(doc: ThreadDoc, scrub: (text: string) => str
 // still needs him (docs/protocol/needs-you.md, "Put away"; review, 23 Nov
 // 2026). The Mac's own summary keeps needsYou as it was: its lists sort
 // put-away threads by archivedAt and snoozedUntil themselves.
-export function phoneNeedsYou(t: Pick<ThreadSummary, 'needsYou' | 'archivedAt' | 'snoozedUntil'>, now: number): boolean {
+function phoneNeedsYou(t: Pick<ThreadSummary, 'needsYou' | 'archivedAt' | 'snoozedUntil'>, now: number): boolean {
   return t.needsYou && !t.archivedAt && !(t.snoozedUntil && Date.parse(t.snoozedUntil) > now);
 }
 
@@ -1505,7 +1503,7 @@ const threadSchemaMemo = new Map<string, { sid: string; shape: FieldShape }>();
 // The field shape forBackend emits at API version v. Archived rows omit
 // earliestSeq (immutable once set, avoiding opening thousands of archived event
 // logs on startup) and links (already omitted by toThreadDoc).
-export function threadSchemaFor(v: number, archived: boolean): { sid: string; shape: FieldShape } {
+function threadSchemaFor(v: number, archived: boolean): { sid: string; shape: FieldShape } {
   const key = `${v}:${archived ? 1 : 0}`;
   const cached = threadSchemaMemo.get(key);
   if (cached) return cached;
@@ -1776,7 +1774,7 @@ export function toMessageDoc(threadId: string, e: PersistedEvent, scrub: (text: 
 // review, 18 Nov).
 // The same check as convex/sync.ts answersInText, so a runner never sends
 // answers its own scrub would have hidden in the text.
-export function answersInText<A extends { action: string; answer: string }>(text: string, answers: A[] | undefined): A[] | undefined {
+function answersInText<A extends { action: string; answer: string }>(text: string, answers: A[] | undefined): A[] | undefined {
   if (!answers?.length) return undefined;
   let rest = text;
   for (const a of answers) {
@@ -1832,7 +1830,7 @@ function shortLine(s: string): string {
   return line.length > 200 ? line.slice(0, 199) + '…' : line;
 }
 
-export function toProjectDoc(p: Project) {
+function toProjectDoc(p: Project) {
   return {
     id: p.id,
     title: p.title,
@@ -1859,7 +1857,7 @@ export function pictureName(iconPath: string): string {
   return dot > 0 ? base.slice(0, dot) : base;
 }
 
-export function toScheduleDoc(s: Schedule) {
+function toScheduleDoc(s: Schedule) {
   const out: Record<string, unknown> = {
     id: s.id,
     title: s.title,

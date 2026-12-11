@@ -266,7 +266,9 @@ export function releaseMatches(runner, release, commit) {
 // Exits 1 only when the file list can't be read.
 export function checkLists(root, changedOut, filesOut) {
   const names = new Set();
-  const base = gitResult(root, ['merge-base', 'HEAD', 'main']);
+  // The branch, by its full name: a tag called main comes first for a bare
+  // `main`, and one on HEAD made every committed change read as unchanged.
+  const base = gitResult(root, ['merge-base', 'HEAD', 'refs/heads/main']);
   if (base.ok) {
     const d = gitResult(root, ['diff', '--name-only', base.stdout.trim()]);
     if (d.ok) for (const n of d.stdout.split('\n')) if (n) names.add(n);

@@ -6,12 +6,13 @@
      app links to some of those pages (site/app-doc-slugs.json lists them),
      so keep a section's slug when you rename its heading. -->
 
-Threadbear is a Mac app for running AI agent threads. It drives the official
-Claude Code and Codex command line tools on your own logins. A small program
-called the runner keeps every agent going in the background, so quitting or
-updating the app never stops a thread. Your threads are also copied to a
-Convex deployment of your own, which is how the iPhone app and the website
-can follow along.
+Threadbear is an open-source desktop app for Mac, Windows and Linux for running
+AI coding agent threads. It drives the official Claude Code and Codex command
+line tools on your own logins, and also runs Grok, Cursor, OpenCode and Gemini
+(on a Google AI plan) threads. A small program called the runner keeps every
+agent going in the background, so quitting or updating the app never stops a
+thread. Your threads are also copied to a Convex deployment of your own, which
+is how the iPhone and Android apps and the website can follow along.
 
 This guide is for using it. `INSTALL.md` covers setting it up, and `docs/`
 has how it all works inside.
@@ -92,7 +93,12 @@ hibernating ones too, in the order you starred them, so they don't jump around.
 Archiving one moves it to Archived; bring it back and it's starred again.
 You can drag any section heading up or down to rearrange the sidebar's
 sections; open sections fold while you drag and reopen in the new order when
-you drop, and Threadbear remembers your order.
+you drop, and Threadbear remembers your order. While scrolling through a long
+section, its heading pins to the top of the list (click it to fold the section
+and snap back to the top, or press the up arrow on the right to scroll to the
+top without folding), alongside a fading overlay scrollbar; clicking the
+Threads icon in the left rail while already on Threads also jumps back to the
+top. Folding Archived resets its list back to the newest 20 rows.
 
 The search box at the top, beside the New thread button, looks through
 every thread, the put-away ones too. Type part of a title, or of a thread's
@@ -226,17 +232,17 @@ the `web-runtime` folder of Threadbear's data folder.
 For something that moves or that you can turn around (a 3D model, an
 animation, a small simulation), an agent can show a **live page**: one
 self-contained HTML file it puts in its reply like a picture,
-`![Garden lights](/path/garden.html)`. The thread shows it as a card with
-Run, on the Mac and on the iPhone (it goes up the way pictures in replies
-do, at most 10 MB; the Android app and the website don't run them yet). Run
-starts it there in the card, for that version of the page; on the Mac it
-shows while the whole card is in view, and Full size moves it into the side
-pane, which you can widen. It stays sealed off: it can't reach the internet
-or read any file but its own, and it can't open anything. On the Mac it runs
-only once the web runtime is inside the app, where macOS seals Chromium off
-from your files too: the app puts it there at its next update after you
-install the runtime, and until then the card says so. A page an agent only
-pins stays on the Mac.
+`![Garden lights](/path/garden.html)`. On the Mac the reply shows a compact
+bar with its title and filename; clicking it opens (or focuses) the page in
+the side pane beside the thread, where you can widen it and open or share a
+web copy. On the iPhone the thread shows it as a card with Run (it goes up
+the way pictures in replies do, at most 10 MB; the Android app and the
+website don't run them yet). It stays sealed off: it can't reach the internet
+or read any file but its own, and it can't open anything. On the Mac its
+scripts run only once the web runtime is inside the app, where macOS seals
+Chromium off from your files too: the app puts it there at its next update
+after you install the runtime, and until then the side pane says so. A page
+an agent only pins stays on the Mac.
 
 The installed Mac runner checks the web runtime's CEF pin daily while a
 runtime is installed. Updates and
@@ -2139,7 +2145,9 @@ them now, along with the token counts.
 
 At the top it shows what you've spent: tokens today (and what a usual day
 had spent by this time), in the last hour and over the last 7 days, with a
-chart by the hour or by the day, each login in its own colour. Hover a bar
+chart by the hour or by the day, each login in its own colour. The menu on
+the chart picks Today, 7, 30 or 90 days (90 days by the week), and the third
+number follows it. Hover a bar
 to see who spent what. The tokens are read from the Claude, Codex and
 OpenCode transcripts on your Mac, so work done outside Threadbear counts
 too; the first read takes a minute or so after the runner updates.
@@ -2169,10 +2177,11 @@ rate's tooltip says "on weekdays, with quiet weekends" then. A sign-in
 that's ending or has ended shows under its row even when it's shut.
 
 A Gemini login on a Google AI plan shows the plan's 5-hour and weekly
-windows for the Gemini models, which Threadbear reads from Gemini's own
-`/usage` every 10 minutes and after each Gemini turn (it costs nothing), with
-the plan's Claude and GPT models' week as a meter of its own that never makes
-the login look full.
+windows, which Threadbear reads from Gemini's own `/usage` every 10 minutes
+and after each Gemini turn (it costs nothing). The plan's Gemini models and
+its Claude and GPT models have separate limits, so each gets a row of its
+own, with its own ring, 5-hour chip and Limit reached: one running out leaves
+the other's models running.
 
 A Cursor login shows how much of its plan's included usage is used this
 period (weekly or monthly, as Cursor says), read from Cursor every 10 minutes

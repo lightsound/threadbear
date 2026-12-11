@@ -14,7 +14,7 @@ import { parsePrUrl, graphPr, type GhGraphData, type GhGraphPr, type PrRef } fro
 import type { Gh } from './land-gate.ts';
 
 // One watched PR, by its key ("owner/repo#12").
-export type PrWatchEntry = {
+type PrWatchEntry = {
   url: string;
   thread: string; // the thread whose wand turned it on: it gets the messages
   since: string;

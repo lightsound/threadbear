@@ -9,7 +9,7 @@ import { MemoryVault, type VaultRole } from '../../src/memory-vault.ts';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
-export type FixtureProject = {
+type FixtureProject = {
   title: string;
   folders: string[];
   goals: string;
@@ -20,14 +20,14 @@ export type FixtureProject = {
   topics: Record<string, string>;
 };
 
-export type Fixture = {
+type Fixture = {
   globalRules: string;
   globalMemoryIndex: string;
   globalTopics: Record<string, string>;
   projects: Record<string, FixtureProject>;
 };
 
-export const FIXTURE: Fixture = JSON.parse(fs.readFileSync(path.join(HERE, 'fixture.json'), 'utf8'));
+const FIXTURE: Fixture = JSON.parse(fs.readFileSync(path.join(HERE, 'fixture.json'), 'utf8'));
 
 function must(res: { outcome: string; path: string; reason: string }): void {
   if (res.outcome !== 'written') throw new Error(`fixture write ${res.path}: ${res.outcome} (${res.reason})`);

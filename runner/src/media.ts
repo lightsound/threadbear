@@ -184,7 +184,7 @@ export function sniffAudio(buf: Buffer, name = ''): ImageInfo | null {
 
 // Where an ID3v2 tag ends: undefined with no tag, null for one that's
 // malformed (or claims "ID3" and isn't one).
-export function id3End(buf: Buffer): number | undefined | null {
+function id3End(buf: Buffer): number | undefined | null {
   if (buf.length < 10 || buf.toString('ascii', 0, 3) !== 'ID3') return undefined;
   const version = buf[3]!;
   if (version < 2 || version > 4 || buf[4] === 0xff) return null;

@@ -18,7 +18,7 @@ import { lowerMode, raises } from '../access.ts';
 
 // The most a marked thread's agent has. On Codex anything below Full runs
 // read-only (codex/adapter.ts, turnPolicy).
-export const OUTSIDE_CAP: PermissionMode = 'auto';
+const OUTSIDE_CAP: PermissionMode = 'auto';
 
 // The mode a thread's agent works on: Mike's pick, held to OUTSIDE_CAP while
 // it's marked.

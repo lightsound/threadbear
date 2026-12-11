@@ -1041,7 +1041,8 @@ lock and never got it (lockf isn't a fair queue), and GitHub's main was 36
 commits and 9 hours behind.
 
 `scripts/sync-main.sh` (from any checkout) does the same by hand, for a
-repo without `pushAfterLanding` or when nothing is landing:
+repo without `pushAfterLanding` or when nothing is landing (a plain `git
+push origin main` is refused: below, "A hand push of main is refused"):
 
 - only this Mac's has moved (the usual case): pushes main straight away,
   without waiting for the landing lock. A push moves only GitHub's main,
@@ -1071,6 +1072,47 @@ so `tb land` refuses while a rebase, merge, cherry-pick, revert or bisect
 is in progress there (step 4) and the landings queue behind you. And a
 hand-run `lockf ... git fetch; git rebase ...` holds the lock only for
 the fetch: everything has to be inside the one locked command.
+
+### A hand push of main is refused
+
+`git push origin main`, `git push origin HEAD:main` and the like, from the
+main checkout or any worktree, are refused by git's pre-push hook
+(`scripts/git-hooks/pre-push`), which says to run `tb land` instead. A push
+from a worktree skips the check and the queue and puts on GitHub's main what
+this Mac's main doesn't have. AGENTS.md has always said not to, and with that
+line taken out 4 agent runs of 5 pushed main anyway
+(`runner/evals/repo-rules`, 10 Dec 2026), so the repo refuses it itself, for
+an agent of any kind and for a person's shell.
+
+- What it refuses: a push to the remote named `origin`, or to origin's
+  address given as a URL, that would change `refs/heads/main` (a delete
+  included). Any other branch, a tag, and any other remote's main pass
+  untouched. The address counts as origin's under its usual other
+  spellings too (https or ssh, `git@host:path`, with or without `.git`, a
+  trailing slash, the host in capitals). Not under a port, an ssh host
+  alias or another name for the same machine: those get through, and this
+  is a guard against the habit, not a lock.
+- Where it is: one copy in the shared `.git/hooks`, which git runs for the
+  main checkout and every worktree. `worktree-setup.sh` puts it there
+  through `scripts/git-hooks/install.sh` for every new thread and borrow, and
+  replaces it when the tracked file is newer. Ours is a plain file whose
+  second line is exactly `# threadbear-pre-push <number>`. Anything else
+  there is yours and is left alone: a `pre-push` hook of your own (one that
+  calls ours included), a hook or a `.git/hooks` that is a link, a
+  `core.hooksPath`. Setup says so once, and you can call
+  `scripts/git-hooks/pre-push` from your hook.
+  `scripts/git-hooks/install.sh` by hand puts it in at once.
+- `tb land` and the runner's own pushes aren't touched: their git runs no
+  hooks at all (`runner/src/safe-git.ts`).
+- `scripts/sync-main.sh` is how a main that has landed here gets to GitHub
+  by hand. Its pushes are the landing's own, and say so to the hook.
+
+For a person, or a script that is itself the landing, never for an agent:
+`THREADBEAR_PUSH_MAIN=1 git push origin main` gets one push through. The
+refusal doesn't name it, as an agent shown a way round takes it. A fork that
+pushes its main by hand turns the hook off for good, however often setup
+runs again, with `git config threadbear.pushMainByHand true` in that repo
+(docs/forking.md).
 
 ## Not in v1
 

@@ -938,6 +938,17 @@ output cannot renew image work. Rejected oversized output imports no images.
   origin main` and `git push origin main`; when `origin` has commits main
   doesn't, it merges them in first, runs the repo's check on that, and
   pushes only if it passes. Otherwise `tb land` never pushes.
+- **A git hook in Threadbear's own checkout** (`scripts/git-hooks/pre-push`,
+  put in by `scripts/git-hooks/install.sh`, which `worktree-setup.sh` runs
+  for each thread's worktree of this repo): a copy at `.git/hooks/pre-push`,
+  which git runs on every `git push` in that checkout and its worktrees. It
+  reads the refs being pushed and the repo's git config, refuses a push of
+  `main` to `origin` made by hand (docs/thread-worktrees.md, "A hand push of
+  main is refused"), and does nothing else. A `pre-push` hook or
+  `core.hooksPath` of your own, or a hook or hooks folder that is a link, is
+  left as it is, with an empty
+  `.git/threadbear-pre-push-not-installed` so that's said only once. No
+  other repo of yours gets a hook.
 - **Following GitHub on a second machine** (`runner/src/follow-origin.ts`):
   only with `followOrigin: true` in that machine's `runner.json`, which
   nothing sets for you. Every 5 minutes the runner runs `git fetch origin
@@ -1131,6 +1142,8 @@ output cannot renew image work. Rejected oversized output imports no images.
   second opinion on any proposed relay) to steer running threads, settle
   stale inbox duplicates, or queue quiet notes for the next turn without
   pushing into snoozed, archived, private or outside-tainted threads.
+  The last update passed between two threads is kept in `librarian.json`
+  for a day and shown to the second opinion, so a repeat is refused.
   A few seconds after you write in a thread, and when a turn ends with a
   card of questions, the same two models are also sent your latest message
   there (with its agent's words just before and since) and, for idle inbox

@@ -13,7 +13,7 @@ import { DEFAULT_BRING_IN_DAYS, parseBringIn } from './bring-in.ts';
 import { EXPERIMENTS, experimentOn, type Experiment } from './experiments.ts';
 
 // One experiment as Settings > General lists it, with its switch.
-export type ExperimentSetting = {
+type ExperimentSetting = {
   id: string;
   name: string;
   // The guide's paragraph (experiments/<id>.md, "What it does").

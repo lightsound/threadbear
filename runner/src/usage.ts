@@ -40,16 +40,16 @@ export function decidingWindows(reading: { windows: UsageWindow[]; aside?: strin
 export type SharedReading = { runnerId?: string; provider: Provider; email: string; usage: AccountUsage; byOwnerKey?: boolean };
 
 // Token Stats hasn't written limits.json for this long: its numbers are old.
-export const STALE_MS = 15 * 60_000;
+const STALE_MS = 15 * 60_000;
 // limits.json is replaced by rename and watched; this catches a missed event.
-export const POLL_MS = 60_000;
+const POLL_MS = 60_000;
 // The longest delay setTimeout takes (scheduleWake).
-export const MAX_TIMER_MS = 2 ** 31 - 1;
+const MAX_TIMER_MS = 2 ** 31 - 1;
 // How long another runner's block with no window at its limit to end it
 // counts here after its reading: the 30 minutes a turn's own gets
 // (pools.ts UNKNOWN_WAIT_MS). That runner's row can say blocked for good
 // once it's away (asleep, say).
-export const SHARED_BLOCK_MS = 30 * 60_000;
+const SHARED_BLOCK_MS = 30 * 60_000;
 
 const WINDOW_KINDS: readonly UsageWindowKind[] = ['five_hour', 'weekly', 'weekly_model', 'daily', 'monthly', 'allowance', 'other'];
 // Kinds an account has at most one of. The rest (per-model weeks,

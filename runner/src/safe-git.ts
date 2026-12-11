@@ -28,7 +28,7 @@ export function gitProgram(): string {
 // turn it off (and the untracked cache, which feeds from it) whatever the
 // folder says. Every git the runner runs in a thread's folder goes through
 // these (docs/protocol/trust.md, "Trusting a repo's patches").
-export const UNTRUSTED_GIT_CONFIG: readonly string[] = ['-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false'];
+const UNTRUSTED_GIT_CONFIG: readonly string[] = ['-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false'];
 
 // Keep Git's commit identities and its non-executable discovery ceiling.
 // Other GIT_ variables set when the runner was started from inside a git hook (or by hand) could point git
@@ -230,8 +230,10 @@ const LOCAL_KEYS = [
 // closed (pager.*, sendemail.*, web.*, a tool's own section). GitButler's
 // and CodeRabbit's sections are exceptions: git itself never reads gitbutler.*
 // or coderabbit.*, GitButler keeps its project target metadata there, and
-// CodeRabbit's CLI stores its base branch in each repo it reviews.
-const PASSIVE_SECTIONS = /^(advice|am|apply|blame|branch|checkout|coderabbit|color|column|commit|core|diff|feature|fetch|format|gc|gitbutler|gui|help|i18n|index|init|interactive|lfs|log|maintenance|merge|notes|pack|pretty|pull|push|rebase|remote|repack|rerere|status|submodule|tag|transfer|user|worktree)\./;
+// CodeRabbit's CLI stores its base branch in each repo it reviews. Nor
+// threadbear.*: this repo's pre-push hook reads threadbear.pushMainByHand,
+// a fork's switch for pushing main by hand (scripts/git-hooks/pre-push).
+const PASSIVE_SECTIONS = /^(advice|am|apply|blame|branch|checkout|coderabbit|color|column|commit|core|diff|feature|fetch|format|gc|gitbutler|gui|help|i18n|index|init|interactive|lfs|log|maintenance|merge|notes|pack|pretty|pull|push|rebase|remote|repack|rerere|status|submodule|tag|threadbear|transfer|user|worktree)\./;
 const NAMES_A_PROGRAM = /(command|cmd|program|helper|hook|proxy|exec|vcs|bundleuri|filter)$/;
 function localKeyOk(key: string): boolean {
   // A merge driver's recursive one picks another way to merge (binary,
@@ -906,7 +908,7 @@ function fileBytes(file: string, own = false, cap = SNAPSHOT_CAP): Buffer | unde
     fs.closeSync(fd);
   }
 }
-export function snapshotGit(common: string, worktrees = false): Snapshot {
+function snapshotGit(common: string, worktrees = false): Snapshot {
   const dir = fs.mkdtempSync(path.join(snapshotRoot(), 'git-'));
   try {
     const realCommon = fs.realpathSync(common);
