@@ -51,8 +51,8 @@ while [ "$1" = -o ]; do echo "$2" >>"$FAKE/ssh-opts.log"; shift 2; done
 host="$1"; shift
 cmd="$*"
 d="$FAKE/$host"
-# Each invocation logs to its own file so concurrent split_run ssh calls
-# carrying multi-KB inlined guards never interleave in a shared ssh.log.
+# Write each call to its own file so concurrent split_run ssh calls carrying
+# multi-KB inlined scripts cannot interleave in a shared log.
 set -C
 while :; do
   f="$FAKE/ssh-log/$$-$RANDOM-$RANDOM"
@@ -265,7 +265,8 @@ export function setup(hosts: Record<string, Host>, opts: { home?: string } = {})
       const readSsh = () => {
         const dir = path.join(fake, 'ssh-log');
         if (!fs.existsSync(dir)) return '';
-        return fs.readdirSync(dir)
+        return fs
+          .readdirSync(dir)
           .sort()
           .map((f) => fs.readFileSync(path.join(dir, f), 'utf8'))
           .map((s) => (s.endsWith('\n') ? s : `${s}\n`))

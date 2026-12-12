@@ -496,6 +496,10 @@ export type ThreadRecord = {
   ruleAsks?: { seq: number; items: RuleAsk[] };
   // What came of them, for its agent with the next message.
   ruleNews?: string[];
+  // The access Mike switched the thread to since its agent last heard from
+  // him, told with its next message (Runner.update): lifted to Full after an
+  // email, its agent still thought the sandbox blocked it (10 Dec 2026).
+  modeNews?: PermissionMode;
   // The hash of Mike's standing instructions the native session was last
   // told, so it hears each change once; 'cleared' or 'rewound' (instructions.ts).
   // Absent while it has never held any.

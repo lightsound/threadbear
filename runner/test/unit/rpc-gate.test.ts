@@ -198,6 +198,9 @@ const USERS_ALONE: [method: string, params: Params, says: RegExp][] = [
   ['threads.create', { text: 'x', serviceId: null }, /virtual runner is the user's/],
   ['threads.land', { threadId: THEM.ask }, /only ask to land its own worktree/],
   ['threads.land', {}, /only ask to land its own worktree/],
+  // His pick is his writing in that thread (it lifts outside content's hold
+  // there), on this runner or another: never a thread's, Full or not.
+  ['reviews.respond', { threadId: THEM.full, reviewId: 'r1', revision: 0, draft: { pickedId: 'a' } }, /design review is the user's/],
 ];
 
 for (const caller of [ME.full, ME.auto, ME.ask, ME.plan, LOWERED, HELD, GONE]) {

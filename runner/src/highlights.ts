@@ -120,7 +120,7 @@ export function observe(state: HighlightState, events: Iterable<PersistedEvent>,
               if (isFile(abs)) add({ id: `file:${abs}`, kind: 'file', title: path.basename(abs), path: abs, how: 'opened', seq: e.seq }, e);
             }
           }
-          if (gitRuns(input.command, 'commit') || gitRuns(input.command, 'push') || /\bgh\s+pr\s+create\b/.test(input.command) || /\bgh\s+(?:workflow\s+run|run\s+rerun)\b/.test(input.command)) {
+          if (gitRuns(input.command, 'commit') || gitRuns(input.command, 'push') || createsPr(input.command) || /\bgh\s+(?:workflow\s+run|run\s+rerun)\b/.test(input.command)) {
             (state.pending ??= {})[e.itemId] = { command: input.command };
           }
         }
@@ -132,9 +132,7 @@ export function observe(state: HighlightState, events: Iterable<PersistedEvent>,
         delete state.pending![e.itemId];
         if (!Object.keys(state.pending!).length) delete state.pending;
         const text = e.text ?? '';
-        if (/\bgh\s+pr\s+create\b/.test(call.command)) {
-          for (const url of text.match(PR_URL_G) ?? []) add({ ...linkItem(url), how: 'created', seq: e.seq }, e);
-        }
+        for (const url of createdPrs(call.command, text)) add({ ...linkItem(url), how: 'created', seq: e.seq }, e);
         const committing = gitRuns(call.command, 'commit');
         const commits: { branch?: string; sha: string; message: string }[] = commitsIn(text);
         // Agents mostly commit with -q, which prints nothing, then show it
@@ -263,6 +261,14 @@ export const MAX_URL = 2000;
 
 const PR_URL = /^https:\/\/github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)/i;
 const PR_URL_G = /https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/pull\/\d+/gi;
+
+/** Whether a shell command opens a pull request. */
+export const createsPr = (command: string) => /\bgh\s+pr\s+create\b/.test(command);
+
+/** The pull requests `gh pr create` printed, as their links. */
+export function createdPrs(command: string, output: string): string[] {
+  return createsPr(command) ? [...new Set(output.match(PR_URL_G) ?? [])] : [];
+}
 
 export function linkItem(url: string): Pick<Highlight, 'id' | 'kind' | 'title' | 'url'> {
   // Trailing punctuation and Markdown emphasis ("**https://x.dev**") aren't

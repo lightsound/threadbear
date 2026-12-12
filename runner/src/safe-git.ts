@@ -48,6 +48,26 @@ export function untrustedGitEnv(base: NodeJS.ProcessEnv = startupEnv()): NodeJS.
   return env;
 }
 
+// An agent's shell, as scripts/git-hooks/reference-transaction tells one (a
+// Threadbear thread's, or Claude Code's anywhere), where a repo's main
+// moves only by landing. Git run through this file runs no hooks, so that
+// hook never sees it: the tools built on it that an agent can run by hand
+// ask this themselves (runner/scripts/deploy-git.mjs run as a command,
+// scripts/merge-prepared.mjs, format-replay.ts's own command), or one
+// `node runner/scripts/deploy-git.mjs . merge --ff-only thread/x` in main's
+// checkout moves main past the check and the queue (Codex's review of the
+// hooks, 10 Dec 2026). Not the runner: tb land is the landing.
+export function movesMainByHand(env: NodeJS.ProcessEnv = process.env): boolean {
+  return Boolean(env.THREADBEAR_THREAD_ID || env.CLAUDECODE) && env.THREADBEAR_MOVE_MAIN !== '1';
+}
+export const NOT_ON_MAIN = `Not done: this checkout is on main, and this repo's main moves only by landing, never by hand.
+
+  Run this on a branch in a worktree of your own (./borrow-worktree.sh
+  prints one), then \`tb land\` there (runner/bin/tb if tb isn't found), in
+  the background with a long timeout.
+
+More: docs/thread-worktrees.md, "A hand move of main is refused".`;
+
 // A listing never fetches or runs a hook. A folder's .git can also say
 // it's a partial clone with objects missing (a sparse index whose tree
 // isn't there), and git fetches a missing object by itself as it reads the

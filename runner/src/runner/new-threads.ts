@@ -118,6 +118,10 @@ export const newThreadsPart = {
     const turnId = this.sendTo(st, params.text ?? '', params.images ?? [], {
       origin: params.origin, wakeReason: params.wakeReason, scheduleId: params.scheduleId,
       ceiling: st.rec.scheduleStartCeiling,
+      // Another Mac's thread's words, whatever line they start with (a
+      // "Started by thread" brief isn't sentByAgent): not Mike's writing.
+      // Only where its runner said a thread asked (sync.ts, create).
+      ...(params.fromThread && params.startedBy ? { notOwner: true as const } : {}),
       ...(outside ? { outside } : {}),
       ...(params.videos?.length ? { videos: params.videos } : {}),
     });

@@ -8,9 +8,8 @@ import path from 'node:path';
 import { tmpDir } from '../helpers/tmp.ts';
 
 const SCRIPT = path.join(import.meta.dirname, '..', '..', '..', 'scripts', 'limit-step.mjs');
-// Skip /usr/bin/sample in unit tests: under heavy Mac load, CoreSymbolication
-// can stall sample past the test timeout even though none of these assertions
-// read sample frames (whereStuck still uses SIGKILL on timeout in real runs).
+// Skip /usr/bin/sample in unit tests: CoreSymbolication can stall under load,
+// and none of these assertions inspect sample frames.
 const TEST_ENV = { ...process.env, THREADBEAR_LIMIT_STEP_SAMPLE: 'off' };
 
 function run(script: string, limits = ['--silence', '1', '--total', '60']) {

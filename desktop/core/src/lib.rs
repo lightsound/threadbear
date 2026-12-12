@@ -8,6 +8,7 @@ pub mod agent_plugins;
 pub mod app_update;
 pub mod archive_flight;
 pub mod archive_search;
+pub mod ask_box;
 pub mod browserbear;
 pub mod chips;
 pub mod completion_sound;

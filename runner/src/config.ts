@@ -266,6 +266,10 @@ export type RunnerJson = {
   // threads when you didn't need to read the reply (runner/inbox-guess.ts).
   // Off unless true.
   quietInbox?: boolean;
+  // prAutoFix: false stops the runner watching a pull request a thread opens
+  // as if its auto-fix wand had been clicked (runner/pr-watch.ts). On when
+  // absent.
+  prAutoFix?: boolean;
   // bringIn: how often a fork's runner starts a thread to bring in Mike's
   // releases (bring-in.ts): every so many days, 'important' or 'off'.
   // checkup: false stops that thread offering Mike a check-up (checkup.ts).

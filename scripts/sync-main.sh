@@ -123,7 +123,11 @@ if [ "$here" = "$there" ]; then
   exit 0
 fi
 if git merge-base --is-ancestor main origin/main; then
-  git merge -q --ff-only origin/main
+  # THREADBEAR_MOVE_MAIN=1, here and at the reset further down: the repo's
+  # reference-transaction hook refuses an agent moving main by hand
+  # (scripts/git-hooks/reference-transaction), and this is GitHub's main
+  # coming in, under the landing lock.
+  THREADBEAR_MOVE_MAIN=1 git merge -q --ff-only origin/main
   echo "main fast-forwarded to GitHub's ($(git log --oneline "$here..main" | wc -l | tr -d ' ') commits)."
   refresh_installs
   exit 0
@@ -202,7 +206,7 @@ done
 [ "$(git rev-parse main)" = "$here" ] || die "main moved while this ran; nothing synced."
 # reset --keep keeps unstaged changes but not what's staged: refuse those.
 git diff --cached --quiet || die "$MAIN has staged changes, which moving main would unstage; commit or unstage them. Nothing synced."
-git reset -q --keep "$new" || die "main's checkout has changes in files this would change; nothing synced."
+THREADBEAR_MOVE_MAIN=1 git reset -q --keep "$new" || die "main's checkout has changes in files this would change; nothing synced."
 [ "$(git rev-parse main)" = "$new" ] && [ "$(git reflog -1 --format=%H refs/heads/main)" = "$new" ] &&
   [ "$(git symbolic-ref -q HEAD || true)" = refs/heads/main ] || die "main didn't end up at the checked $new; look at git reflog in $MAIN. Not pushed."
 refresh_installs

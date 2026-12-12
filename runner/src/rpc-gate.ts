@@ -188,6 +188,11 @@ export class CallerGate {
     // A CLI started ahead of a new thread is for the app's new-thread page
     // (runner/warm-start.ts): a thread neither starts one nor takes the app's.
     if (method === 'threads.warm') throw new RpcError(ErrorCode.notAllowed, "Starting a CLI ahead of a new thread is the app's to do.");
+    // His pick in a design review is his writing in that thread: it lifts
+    // outside content's hold there and reads as his latest word, on this
+    // runner or another (runner/reviews.ts, byOwner). Never a thread's,
+    // Full access or not (Codex's review, 9 Dec 2026).
+    if (method === 'reviews.respond') throw new RpcError(ErrorCode.notAllowed, "Answering a design review is the user's to do, in the review beside the thread.");
     if (method === 'threads.create' && p.warmId !== undefined) {
       const { warmId: _w, ...rest } = p;
       p = rest;

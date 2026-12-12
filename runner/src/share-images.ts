@@ -11,6 +11,7 @@ import { sniffAudio, sniffImage, sniffVideo, type ImageInfo } from './media.ts';
 import { IS_WINDOWS, isLocalPath, realPath } from './platform.ts';
 import { isSpace, seeker } from './linear-text.ts';
 import { imageBudget } from './image-budget.ts';
+import { isVideoWithinBudget } from './video-budget.ts';
 
 // A picture bigger than this stays on the Mac.
 const SHARE_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -304,6 +305,9 @@ function readShareFile(file: string, mediaDir: string | undefined, sniff: (buf: 
     const info = sniff(bytes.subarray(0, got));
     if (!info) return { skip: notIt };
     if (info.mediaType.startsWith('image/') && !imageBudget(bytes.subarray(0, got))) return { skip: 'the picture exceeds the decode budget or has invalid image metadata' };
+    if (info.mediaType.startsWith('video/') && !isVideoWithinBudget(bytes.subarray(0, got))) return { skip: VIDEO_OVER_BUDGET };
+    // An M4A is an MPEG-4 file too, and the phones' players decode a picture track in one.
+    if (info.mediaType === 'audio/mp4' && !isVideoWithinBudget(bytes.subarray(0, got), { needsPicture: false })) return { skip: VIDEO_OVER_BUDGET };
     return { bytes: new Uint8Array(bytes.subarray(0, got)), mediaType: info.mediaType, ...(info.width ? { width: info.width } : {}), ...(info.height ? { height: info.height } : {}) };
   } catch {
     return { skip: "it can't be read" };
@@ -369,6 +373,10 @@ function sniffPage(bytes: Uint8Array): boolean {
   return start.startsWith('<') && PAGE_TAGS.test(start.slice(0, 4096));
 }
 
+// A video's picture tracks have to say their size, shown and coded, within
+// what a phone decodes (video-budget.ts).
+const VIDEO_OVER_BUDGET = "the video's picture size is over the decode budget or can't be read";
+
 // The bytes to upload and what they really are, or why not. An agent can
 // write any path with a .png on the end, so the file has to be a picture or
 // a video, or, named .html, a page.
@@ -396,5 +404,6 @@ export function readReplyImage(file: string): { bytes: Uint8Array; mediaType: st
   const info = sniffImage(buf) ?? sniffVideo(buf);
   if (!info) return { skip: "it isn't a picture" };
   if (info.mediaType.startsWith('image/') && !imageBudget(buf)) return { skip: 'the picture exceeds the decode budget or has invalid image metadata' };
+  if (info.mediaType.startsWith('video/') && !isVideoWithinBudget(buf)) return { skip: VIDEO_OVER_BUDGET };
   return { bytes: read.bytes, mediaType: info.mediaType, ...(info.width ? { width: info.width } : {}), ...(info.height ? { height: info.height } : {}) };
 }

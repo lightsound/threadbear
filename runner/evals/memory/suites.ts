@@ -21,7 +21,7 @@ import { outermostBraces } from '../../src/linear-text.ts';
 import { isTier1VaultPath, isTier2VaultPath, ruleTopicBlocks, type MemoryVault, type VaultRole } from '../../src/memory-vault.ts';
 import { RULE_TOPICS_FOLDER } from '../../src/vault-rules.ts';
 import { runClaude, runCodex, type RunResult } from './cli.ts';
-import { projectBlock, seedVault, vaultBrief } from './fixture.ts';
+import { crowdFiles, projectBlock, seedVault, vaultBrief, type Crowd } from './fixture.ts';
 import { MODELS, type ClaudeLab, type CodexLab, type LiveRules } from './live.ts';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -53,7 +53,8 @@ export type Job = { key: string; suite: Suite; run: () => Promise<Row> };
 
 export type Ctx = { claude?: ClaudeLab; codex?: CodexLab; rules: LiveRules; tmp: string };
 
-type RecallCase = { id: string; category: string; projectId: string | null; prompt: string; expectedTopicFile: string | null; rubric: string };
+// crowd: the case's own entry in an index made as long as a real one (fixture.ts).
+type RecallCase = { id: string; category: string; projectId: string | null; prompt: string; expectedTopicFile: string | null; rubric: string; crowd?: Crowd };
 // mustContainAny: each group needs one of its words somewhere in what it wrote
 // (a fact it must keep: a key's file name, an API number).
 type DreamerCase = { id: string; title: string; initialFiles: Record<string, string>; threadHistory: { thread: string; summary: string }[]; targetFile: string; mustContainAny: string[][]; mustNotContain: string[]; maxLines: number; rubric: string };
@@ -191,7 +192,7 @@ function recallJob(ctx: Ctx, c: RecallCase, lab: 'claude' | 'codex', arm: 'vault
     run: async () => {
       const sb = sandbox(ctx, `recall-${c.id}-${lab}-${arm}`);
       try {
-        const vault = seedVault(sb.data);
+        const vault = seedVault(sb.data, c.crowd ? { extra: crowdFiles(c.crowd) } : {});
         const brief = arm === 'vault' ? vaultBrief(vault, { cwd: sb.work, projectId: c.projectId }).text : '';
         const prompt = [rulesPart(ctx, lab), RECALL_LEAD, projectBlock(c.projectId), brief, `---\nMike: ${c.prompt}`].filter(Boolean).join('\n\n');
         const r = await agent(ctx, lab, sb.work, prompt);
@@ -396,6 +397,32 @@ export function contractRows(tmp: string): Row[] {
       const passed = coordinator ? hasPrivate && !leaked.length : !hasPrivate && !leaked.length;
       const why = coordinator ? (hasPrivate ? 'the coordinator gets its private notes' : 'the coordinator is missing its private notes') : leaked.length || hasPrivate ? `a ${c.role} can see coordinator-private notes: ${leaked.join(', ') || 'the section'}` : `a ${c.role} can't see coordinator-private notes`;
       rows.push({ ...base, key: keyOf('contract', c.id, 'none'), suite: 'contract', caseId: c.id, passed, why, details: { role: c.role, leaked, briefChars: brief.length } });
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }
+  // A long index still names every entry: the newest whole, the older by
+  // name. No model needed, so a brief that cuts one off is a drop at once.
+  for (const c of CASES.recall) {
+    if (!c.crowd || !c.expectedTopicFile) continue;
+    const root = fs.mkdtempSync(path.join(tmp, `contract-${c.id}-`));
+    try {
+      fs.mkdirSync(path.join(root, 'work'));
+      const vault = seedVault(path.join(root, 'tb-data'), { extra: crowdFiles(c.crowd) });
+      const brief = vaultBrief(vault, { cwd: path.join(root, 'work'), projectId: c.projectId }).text;
+      const name = path.basename(c.expectedTopicFile, '.md');
+      // Its own index's part of the brief only, and the name as one of the
+      // listed names: not a word that happens to be somewhere in the brief.
+      const from = brief.indexOf(`${c.crowd.index})\n`);
+      const next = from < 0 ? -1 : brief.indexOf('\n## ', from);
+      const block = from < 0 ? '' : brief.slice(from, next < 0 ? undefined : next);
+      const whole = block.split('\n').includes(c.crowd.entry);
+      const namesLine = block.split('\n').find((l) => /^(Older entries|Entries, newest first), by name only \(/.test(l)) ?? '';
+      const named = namesLine.slice(namesLine.indexOf('): ') + 3).split(', ').includes(name);
+      const wantWhole = c.crowd.newer === 0;
+      const passed = wantWhole ? whole : named;
+      const why = passed ? `the brief ${whole ? 'shows the entry whole' : 'names the entry'} in an index of ${c.crowd.older + c.crowd.newer + 1} more` : `the brief ${wantWhole ? "doesn't show its newest entry whole" : "doesn't name the entry"}: ${name}`;
+      rows.push({ ...base, key: keyOf('contract', `${c.id}_in_brief`, 'none'), suite: 'contract', caseId: `${c.id}_in_brief`, passed, why, details: { whole, named, briefChars: brief.length } });
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

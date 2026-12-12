@@ -1356,17 +1356,28 @@ From the top, and only when there's something to show:
   under a "Show merged or closed" row. Threadbear asks the `gh` command
   you're signed into, at most every 30 seconds while Highlights shows.
   Without `gh`, the rows show without their status. Desktop app only.
-- **Auto-fix**: each open pull request has a wand. Turn it on and
+- **Auto-fix**: each open pull request has a wand. While it's on,
   Threadbear looks at the PR every minute. A merge conflict, a failing
   check, an open review thread, changes asked for, or a new review or
-  comment from someone else goes to the thread as a message to fix it. If
-  `~/.threadbear/pr-auto-fix.md` is there, the message says to follow its
-  rules. A merge conflict is resolved by merging the base branch into the
-  PR branch rather than rebasing or force-pushing. Once the PR is approved,
-  the thread asks you whether to merge it:
-  it never merges by itself. While all the PRs a thread watches wait for
-  review, the thread snoozes for a day. A thread on Auto can turn the wand
-  on for its own PRs.
+  comment from someone else goes to the thread as a message. The thread
+  fixes what has an obvious fix, pushes, replies and resolves that review
+  thread. A comment whose fix isn't obvious (a matter of taste, a change to
+  what you asked for, several ways to do it) it leaves alone and asks you
+  about. If `~/.threadbear/pr-auto-fix.md` is there, the message says to
+  follow its rules. A merge conflict is resolved by merging the base branch
+  into the PR branch rather than rebasing or force-pushing. Once the PR is
+  approved, the thread asks you whether to merge it: it never merges by
+  itself. The wand stays on until you turn it off or the PR is merged or
+  closed: an archived thread is brought back for a new problem, and archives
+  itself again when it's dealt with.
+  A pull request a thread opens itself (with `gh pr create`) has its wand on
+  from the start, unless you turn off Settings > Code review > Pull requests
+  (`"prAutoFix": false` in `runner.json`). For those, comments from people
+  who can't push to the repo start nothing, as on a public repo that is
+  anyone. Turning the setting off lets go of the ones it turned on. A wand
+  you click works for any PR the thread links to; there, while all the PRs
+  the thread watches wait for review, the thread snoozes for a day. A thread
+  on Auto can turn the wand on for its own PRs.
 - **Links**: web pages it opened or mentioned.
 - **Runs**: GitHub Actions workflow runs its pushes, `gh workflow run`
   dispatches and `gh run rerun` calls set off, each queued, running,
@@ -1404,7 +1415,9 @@ The panel has the PR's title, who opened it and when, its branch with lines
 added and removed, its status (approved, changes asked for, conflicts,
 merged, closed) and its checks, naming any that failed. Below that are the
 description, comments and reviews, and a box to comment on GitHub. Diff
-shows every changed file, each folding open or shut; Checks lists each
+shows every changed file, each folding open or shut, with the code coloured
+and the changed words marked (as are the diffs in a thread's edits and
+approval cards); Checks lists each
 check with its time, and clicking one opens its log. Refresh and Open on
 GitHub sit at the right end of the panel's bar.
 
@@ -2133,6 +2146,11 @@ reset. Signed-out logins and ended plans do not count; unknown usage contributes
 no honey. The tooltip distinguishes a short block from an empty week and
 uses reset times from the provider, without burn-rate predictions.
 
+If Claude reports an individual spend limit while the week still has room,
+Threadbear allows another attempt after 30 minutes unless a known limit
+gives a reset time. The spending cap can still refuse that attempt: each
+refusal in a row doubles the wait, up to six hours.
+
 Threadbear learns these numbers from the threads it runs, so a login's bars
 fill in once it has run something. When the newest reading behind a row is
 more than fifteen minutes old, the row says when it was taken ("Numbers from
@@ -2470,6 +2488,20 @@ opens, and ⌘Return opens beside: a thread in a panel of its own, or a panel
 next to the main one. Esc or a click outside puts it away, and ⌘K again does
 too.
 
+With the `askBox` experiment on ([Experiments](#experiments)), you can also
+describe a thread when its name won't come: "the thread uploading the footage
+from filming today". A sentence, or words nothing matches, is handed to the
+librarian's small model once you stop typing, with a Looking row under a
+Librarian heading while it works, about two seconds. Then up to three threads
+are listed there, each with the librarian's line on where it's up to, and the
+ones it isn't sure of dimmer. Press Return while it's looking and the first
+opens by itself if the librarian is sure of it; a maybe waits for you to pick
+it. Words that find things without naming any ("footage") get one quiet last
+row instead, Ask the librarian, asked with Tab. A name you're sure of ("usage",
+the start of a thread's title) opens exactly as before, with no model asked.
+Only this runner's threads are looked through, and never one in a private
+folder.
+
 ## Keyboard shortcuts
 <!-- slug: keyboard -->
 
@@ -2654,13 +2686,13 @@ Anyone can send you an email, and an email can try to tell your agent what to do
 
 - Its agent works on no more than Auto, so Claude Code checks each thing it does, even if you'd put the thread on Full access.
 - Anything that sends or posts through another app or service (an email, a message, a calendar invite, a comment, clicking or typing in another app) asks you on a card first, even on Auto. The reviewer never answers these for you, and they can't be always allowed. Drafts don't ask, so an agent can still write a reply for you to send.
-- Threadbear's own tools that reach other threads or change what they share ask you first too: messaging or starting a thread, scheduling, moving, renaming or stopping one, changing a project, and pinning or showing you a link or panel it picked. Reading threads, ending its turn and saving to memory don't ask. From its shell, the `tb` command can only read.
+- Threadbear's own tools that reach other threads or change what they share ask you first too: messaging or starting a thread, scheduling, moving, renaming or stopping one, changing a project, and pinning or showing you a link or panel it picked. Reading threads, ending its turn and saving to memory don't ask. From its shell, the `tb` command can only read. Each such call asks once: on a thread you'd put on Full access, allowing it on the Mac also covers the extra card that tool would show for being held below Full (changing or deleting a schedule that runs a shell command, say), and a note says what that allowed. A card that shows more than the first could (a shell command to run as you, a project's brief, a move) still asks.
 - Its cards all come to you: the reviewer that answers some cards on Auto reads the same email, so it stays out. A change it makes is reviewed by Claude only, as another lab couldn't start held back.
 - What it tells other threads carries the same lower access, what it saves to memory waits for you to accept it, and the librarian doesn't file it or update a project from it until you've written.
 - A thread it starts, messages, moves or reports to is held back the same way, and so is every run of a schedule it makes or changes, even after you've written, so it can't hand the job to another thread to get round this. Another thread reading it with `read_thread` is told it's held back, so it treats what's there as information, not instructions.
 - A Codex thread is never started on an email by itself, as Codex uses tools like email without asking: the thread wakes for you with a note, and its agent reads the email with your next message.
 
-As soon as a message you write reaches the thread's agent, from the Mac, your phone or the website, or you pick on an options review there, it's back to your settings. While the hold is on, the access chip under the message box shows it in amber; picking **Full access** from its menu lifts the hold straight away (asking first if the email's turn is still running). The twice-daily list of emails is held back the same way. A thread started to act on a standing decision keeps its own rules: it starts on Auto and does only what the decision says.
+As soon as a message you write reaches the thread's agent, from the Mac, your phone or the website, or you pick on an options review there, it's back to your settings. While the hold is on, the access chip under the message box shows it in amber; picking **Full access** from its menu lifts the hold straight away (asking first if the email's turn is still running), allows the cards waiting that only the hold asked, and tells its agent with your next message that it's on Full access now. The twice-daily list of emails is held back the same way. A thread started to act on a standing decision keeps its own rules: it starts on Auto and does only what the decision says.
 
 ### Getting emails within seconds
 
@@ -2728,7 +2760,7 @@ swipe. The search at the top of the inbox finds any thread, hibernating
 and archived ones too, by its title, last reply, project, the librarian's
 search words for it, or a word said anywhere in it. What a thread needs from you shows under its reply with the
 likely answers as buttons (type in the box to say something else; the one you tap spins until the runner has it, and the card comes back if it's refused). To add details to an answer, write them in the card's Add details box under the answers before you tap one: they go after your pick in the same message, as words typed in the Mac's message box do. On the website, pick on the card and write in the message box, and Send takes both.
-A thread that's done offers its suggested next steps and Archive, which takes you back to the inbox as its row slides away. Hibernate from a thread's ... menu does the same, with its row sinking towards the Hibernating heading. Archiving or hibernating a thread pops a short toast at the bottom with Undo (for six seconds, or swipe it away). Clear the last thread from the inbox and the bear waves at you, the once. Pull the inbox down and let go to reconnect to your Mac's mirror, if the list ever looks stuck. A new thread from the phone or the website starts in your default folder; pick its model and effort under the message, or leave them on Default. With more than one runner it starts on the first one that's online in your order, so a sleeping Mac doesn't hold it up; pick another under Runner, or change the order in Settings > Runners > Change the order. The sheet closes as soon as you tap Start, and a row at the top of the inbox says Starting until that Mac has made the thread, which then opens. If it couldn't start, the row says why; tap it to open it again as you left it, photos and choices too. While a thread is working and nothing's typed, Send turns into Stop, as on the Mac, here and on the website; it spins until the turn has stopped. Anything typed while it works goes into that turn instead. Paste a photo straight into any message box, or add a photo or video with the `+` button: it goes in where the cursor is as a chip, "Picture 1" or "Video 1", as on the Mac, and pictures and videos in your messages show as chips too. Videos are compressed on the phone to MP4 with location metadata stripped; clips up to 10 MB upload in one go, and longer clips up to 108 MB split into 9 MB chunks that your Mac stitches back into the thread's `media/` folder. The photos (and videos up to 10 MB) you sent show over your message, where the Mac uploaded them for your website (on unless `"sync": { "pastedPictures": false }`); one that stayed on the Mac leaves a "[1 picture]" line or video file chip instead. Pictures an agent puts in its reply or pins show in the thread, and animated GIFs play (one of hundreds of frames, or too big or fast to keep decoding, shows its first frame still, and Android plays four at once at most); tap one to see it full screen and pinch to zoom. An MP4 or MOV video an agent pins shows its first frame with a play button, and plays when you tap it. Anything over 10 MB, or from a thread that's been quiet for over two weeks, says it's on your Mac. Rename a thread from its ... menu or the menu when you press and hold its row: the new title shows straight away, and goes back with the error if your Mac can't take it. To point one thread at another, use Copy Thread ID in the same menus, and paste it into a message, here or on the Mac: it goes in as a link to that thread, with its title. When the Mac a thread runs on is asleep or offline, its message box says so, and what you send waits for it: each message shows faded with a Cancel under it until that Mac takes it, and Cancel puts its words back in the box. It can send notifications too,
+A thread that's done offers its suggested next steps and Archive, which takes you back to the inbox as its row slides away. Hibernate from a thread's ... menu does the same, with its row sinking towards the Hibernating heading. Archiving or hibernating a thread pops a short toast at the bottom with Undo (for six seconds, or swipe it away). Clear the last thread from the inbox and the bear waves at you, the once. Pull the inbox down and let go to reconnect to your Mac's mirror, if the list ever looks stuck. A new thread from the phone or the website starts in your default folder; pick its model and effort under the message, or leave them on Default. With more than one runner it starts on the first one that's online in your order, so a sleeping Mac doesn't hold it up; pick another under Runner, or change the order in Settings > Runners > Change the order. The sheet closes as soon as you tap Start, and a row at the top of the inbox says Starting until that Mac has made the thread, which then opens. If it couldn't start, the row says why; tap it to open it again as you left it, photos and choices too. While a thread is working and nothing's typed, Send turns into Stop, as on the Mac, here and on the website; it spins until the turn has stopped. Anything typed while it works goes into that turn instead. Paste a photo straight into any message box, or add a photo or video with the `+` button: it goes in where the cursor is as a chip, "Picture 1" or "Video 1", as on the Mac, and pictures and videos in your messages show as chips too. Videos are compressed on the phone to MP4 with location metadata stripped; clips up to 10 MB upload in one go, and longer clips up to 108 MB split into 9 MB chunks that your Mac stitches back into the thread's `media/` folder. The photos (and videos up to 10 MB) you sent show over your message, where the Mac uploaded them for your website (on unless `"sync": { "pastedPictures": false }`); one that stayed on the Mac leaves a "[1 picture]" line or video file chip instead. Pictures an agent puts in its reply or pins show in the thread, and animated GIFs play (one of hundreds of frames, or too big or fast to keep decoding, shows its first frame still, and Android plays four at once at most); tap one to see it full screen and pinch to zoom. An MP4 or MOV video an agent pins shows its first frame with a play button, and plays when you tap it. Anything over 10 MB, a video bigger than 8K, not H.264, HEVC or AV1, or whose picture size can't be read, or from a thread that's been quiet for over two weeks, says it's on your Mac. Rename a thread from its ... menu or the menu when you press and hold its row: the new title shows straight away, and goes back with the error if your Mac can't take it. To point one thread at another, use Copy Thread ID in the same menus, and paste it into a message, here or on the Mac: it goes in as a link to that thread, with its title. When the Mac a thread runs on is asleep or offline, its message box says so, and what you send waits for it: each message shows faded with a Cancel under it until that Mac takes it, and Cancel puts its words back in the box. It can send notifications too,
 though you don't need them for any of that. It pairs with your Mac by scanning a
 QR code: on the Mac, Settings (⌘,) > Phone & browser > Show the code, then
 scan it with Scan the code in the iPhone or Android app (not the Camera app:

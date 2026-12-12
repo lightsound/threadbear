@@ -1451,7 +1451,10 @@ class ClaudeSession implements AgentSession {
         input: card.input,
         wholeInput: input,
         canAlwaysAllow: offerAlways,
-        ...(outsideSend ? { noReview: true as const } : {}),
+        // Full access (with no hold) lets everything through but a plan and
+        // the tools that always ask, so picking it answers the rest.
+        ...(name !== 'ExitPlanMode' && !this.deps.alwaysAsk?.has(name) ? { fullAllows: true } : {}),
+        ...(outsideSend ? { noReview: true as const, outsideHold: true as const } : {}),
         signal: o.signal,
         ...(waiting?.queued.length ? { queued: waiting.queued } : {}),
       });

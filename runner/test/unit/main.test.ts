@@ -117,8 +117,8 @@ test('a thread waiting on an app restart gets its summary while the runner start
 });
 
 async function connectOwner(port: number, token: string): Promise<RunnerClient> {
-  // On a busy Mac the runner's process lookup can time out and close with
-  // 4503, which means try again (error-restart.test.ts).
+  // Under load the runner's peer process lookup can time out and close with
+  // 4503 ("try again"); retry until PATIENCE_MS as error-restart.test.ts does.
   const end = Date.now() + PATIENCE_MS;
   for (;;) {
     let client: RunnerClient | undefined;

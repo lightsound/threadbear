@@ -147,7 +147,13 @@ export const SERVER_NAME = 'threadbear';
 // `review`: what the call changes, worked out by Threadbear itself (a project
 // brief's line diff), for the card reviewer (runner/card-review.ts) alone.
 // `noReview`: standing authority (a coordinator), so the user's own card, never Auto's reviewer.
-export type AgentApprovalRequest = { name: string; title: string; input: Record<string, unknown>; review?: string; signal?: AbortSignal; noReview?: true };
+// fullAllows: asked only because the calling thread is below Full access
+// (every `confirm` below), so Full would have let it through.
+// holdPassable: Mike's Allow on the hold's card for the same call may stand
+// in for it (runner/outside.ts, holdPass): never a card that shows what the
+// hold's card couldn't (a shell check to run as him, a project's brief, a
+// move whose schedules' checks then run elsewhere).
+export type AgentApprovalRequest = { name: string; title: string; input: Record<string, unknown>; review?: string; signal?: AbortSignal; noReview?: true; fullAllows?: true; holdPassable?: true };
 
 export const MODE_NAMES: Record<PermissionMode, string> = { full: 'Full access', auto: 'Auto', ask: 'Ask before edits', plan: 'Plan first' };
 const higherOf = (a: PermissionMode, b: PermissionMode): PermissionMode => (raises(a, b) ? a : b);
@@ -837,7 +843,11 @@ export function buildThreadbearTools(
     // (tools.ts, cardInput; Daybreak, 7 Nov 2026).
     const card = cardInput(input, 'all');
     if (card.tooLong) throw new Error(`${reasons.join('; ')}: that needs the user's OK. ${tooLongForCard(card.tooLong)}`);
-    const a = await ask(selfId, { name: `mcp__${SERVER_NAME}__${tool}`, title: reasons.join('; '), input: card.input, ...(review ? { review } : {}), ...(signal ? { signal } : {}), ...how });
+    // Every reason a card here gives is asked only of a caller below Full
+    // (restricted), so Full access would have let the call through.
+    const runsCheck = typeof input.check === 'string' && input.check.trim() !== '';
+    const passable = !runsCheck && !review && !how.noReview && tool !== 'move_thread' && tool !== 'join_project';
+    const a = await ask(selfId, { name: `mcp__${SERVER_NAME}__${tool}`, title: reasons.join('; '), input: card.input, ...(review ? { review } : {}), ...(signal ? { signal } : {}), ...how, fullAllows: true, ...(passable ? { holdPassable: true as const } : {}) });
     if (a.decision === 'allow' || a.decision === 'allowAlways') return;
     if (a.noApp) throw new Error(a.message ?? 'No card could be put up for this, so nothing changed.');
     if (a.decision === 'expired') throw new Error(`No answer from the user${a.message ? ` (${a.message})` : ''}, so nothing changed.`);

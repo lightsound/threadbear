@@ -361,9 +361,10 @@ export type GhGraphPr = {
   updatedAt?: string;
   headRefOid?: string;
   commits?: { nodes?: ({ commit?: { statusCheckRollup?: { state?: string } | null } } | null)[] };
-  reviewThreads?: { nodes?: ({ id?: string; isResolved?: boolean } | null)[] };
-  reviews?: { nodes?: ({ id?: string; state?: string; body?: string; author?: GhAuthor } | null)[] };
-  comments?: { nodes?: ({ id?: string; author?: GhAuthor } | null)[] };
+  // `comments` and each `authorAssociation` only where pr-watch.ts asks.
+  reviewThreads?: { nodes?: ({ id?: string; isResolved?: boolean; comments?: { nodes?: ({ author?: GhAuthor; authorAssociation?: string } | null)[] } } | null)[] };
+  reviews?: { nodes?: ({ id?: string; state?: string; body?: string; author?: GhAuthor; authorAssociation?: string } | null)[] };
+  comments?: { nodes?: ({ id?: string; author?: GhAuthor; authorAssociation?: string } | null)[] };
 };
 /** `gh api graphql`'s data, with the PRs asked for as `p<i>` parts. */
 export type GhGraphData = { viewer?: { login?: string }; [part: string]: { pullRequest?: GhGraphPr | null } | { login?: string } | null | undefined };

@@ -109,7 +109,18 @@ export type Dump = {
   threadPicker?: { query: string; threads: { id: string; title: string; folder: string }[]; picked?: string | null } | null;
   /** ⌘K's box while it's up: what's typed, each group's entries as their
    *  lines read ("Inbox | ⌘1"), and the pick's title. */
-  anything?: { query: string; groups: { title: string; items: string[] }[]; picked?: string | null; recent: string[] } | null;
+  anything?: {
+    query: string;
+    /** The words the groups are for: behind `query` while a search is out. */
+    matched?: string;
+    groups: { title: string; items: string[]; note?: string | null }[];
+    picked?: string | null;
+    /** The pick is one of the threads the librarian found. */
+    pickedFound?: boolean;
+    recent: string[];
+    /** Describing a thread to the librarian (experiment askBox). */
+    librarian?: { on: boolean; state: 'quiet' | 'offer' | 'looking' | 'found' | 'failed'; found: { title: string; detail: string; brief?: string | null; sure: boolean }[] };
+  } | null;
   /** The Move sheet while it's up. */
   moveSheet?: { title: string; subtitle: string; folder: string; login: string; problems: string[]; leftBehind: string[]; clone?: string | null; cloneFrom?: string | null; asking: boolean; canMove: boolean } | null;
   decisions?: string[] | null;
