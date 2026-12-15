@@ -66,8 +66,12 @@ export function remoteCreateModeOf(a: { permissionMode?: unknown; plan?: unknown
   return a.permissionMode;
 }
 // 'ultra' is Codex's multi-agent level; Claude never offers it.
-export type EffortLevel = 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
-export const EFFORT_LEVELS: readonly EffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+// 'persistent' is Codex's Persistent mode (GPT-6.3-Astra, Dec 2026): a turn
+// that may run for hours, sent as turn/start's `effort`. Only a model whose
+// model/list row lists it gets it (checkSettings), so never Claude's.
+export type EffortLevel = 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | 'persistent';
+export const EFFORT_LEVELS: readonly EffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'];
+export const PERSISTENT_EFFORT = 'persistent' satisfies EffortLevel;
 
 export function isEffortLevel(v: unknown): v is EffortLevel {
   return typeof v === 'string' && (EFFORT_LEVELS as readonly string[]).includes(v);
@@ -102,6 +106,7 @@ export type AccountUsage = {
   source: 'tokenStats' | 'live' | 'shared';
   stale?: boolean; // Token Stats has gone quiet and there's no live reading since
   blocked?: boolean; // the provider says this login is at its limit
+  spendLimitUntil?: string; // ISO time to retry this Claude login after a spend limit
   notice?: string; // Token Stats' own note
   // Codex: the usage-limit resets the login has left (docs/protocol/settings.md,
   // "Usage resets"), from its last account/rateLimits/read.
@@ -431,6 +436,10 @@ export type ThreadStartedBy = {
   icon?: string; // an SF Symbol a tool asked for (tool only)
   threadId?: string; // the thread that started it (thread, librarian)
   threadTitle?: string; // that thread's title then
+  // kind thread, started on this runner for a thread on the main Mac, whose
+  // runner passes each reply back to it (far-reports.ts): a finished one is
+  // put away as a nested helper is (quiet-inbox.ts), though it's detached.
+  passedBack?: true;
   why?: string; // a few words: why it exists, then how it came out
   // kind schedule: the thread that made the schedule (its createdBy), absent
   // when Mike did, and the threads that changed what it sends, where or

@@ -172,6 +172,7 @@ const USERS_ALONE: [method: string, params: Params, says: RegExp][] = [
   ['artifacts.watchData', { artifactId: 'a1' }, /Data view/],
   ['artifacts.accessRequests', {}, /access requests are answered in Threadbear/],
   ['artifacts.resolveAccessRequest', { requestId: 'r1', allow: true }, /access requests are answered in Threadbear/],
+  ['artifacts.preview', {}, /Live pages list is kept in Threadbear/],
   ['artifacts.list', {}, /Live pages list is kept in Threadbear/],
   ['artifacts.recordOpen', { path: '/tmp/a.html' }, /Live pages list is kept in Threadbear/],
   ['artifacts.forget', { id: 'a'.repeat(64) }, /Live pages list is kept in Threadbear/],

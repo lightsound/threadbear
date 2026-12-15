@@ -22,7 +22,7 @@ import { roomWait } from './pools.ts';
 import { modelLoginOk } from './runner/models.ts';
 import { providerName } from './providers.ts';
 import { resetTime } from './usage.ts';
-import { MAX_ASKS, openAskState, putsOff } from './needs.ts';
+import { ANSWER_DESCRIPTION_REQUIRED, MAX_ASKS, openAskState, putsOff } from './needs.ts';
 import { askMatches, askTask, COORDINATOR_TASK_WAKE, decisionCard, decisionChoices, decisionReviewAnswer, decisionReviewDraft, isUserDecision, replyChoiceKey, taskTitleKey, type BoardRecord } from './coordinator-asks.ts';
 import { workTaskEdit, type WorkTaskEdit } from './coordinator-task-edits.ts';
 import { CARRY_ON_HELPER_RESTART, STOPPED_CARRY_ON_MAX_AGE_MS } from './runner/carry-on.ts';
@@ -2160,6 +2160,9 @@ export class Coordinators {
         continue;
       }
       const choices = decisionChoices(ask, row, record, review);
+      // A task can supply the answers even when the call only names its id.
+      // Visual reviews keep their choices in the comparison window.
+      if (review?.status !== 'pending' && choices.options.some((option) => !option.does?.trim())) problems.push(`${label} ${ANSWER_DESCRIPTION_REQUIRED}`);
       if (!choices.options.length || !choices.recommendation) problems.push(`Give ${label} concrete options and mark your recommendation. Offer to handle the step where the charter allows.`);
     }
     if (row.loops.filter((loop) => loop.state !== 'closed').length + newAsks > 100) problems.push('Close a resolved legacy loop or use an existing decision task before adding more asks.');
@@ -2267,6 +2270,9 @@ export class Coordinators {
       if (this.taskReview(row, record)?.status === 'answered') continue;
       const review = this.reviewForAsk(row, ask, record);
       const choices = decisionChoices(ask, row, record, review);
+      // A fallback call (e.g. refused for not replying yet) may not have
+      // reached askProblems. Do not import bare labels from a saved task.
+      if (!ask.options?.length && review?.status !== 'pending' && choices.options.some((option) => !option.does?.trim())) continue;
       // Legacy sessions and prose cards may have no buttons. Keep an
       // actionable completion reply for those cards.
       const options = choices.options.length ? choices.options : [{ label: ask.reply?.trim() || 'Done' }];
@@ -2820,6 +2826,10 @@ export class Coordinators {
       if (!cur || cur.rt.turn || row.tasks.some((t) => t.run && ['queued', 'running'].includes(t.run.status))) return;
       if (cur.rec.provider !== 'claude' && cur.rec.provider !== 'codex') return;
       if (row.state !== 'active' || !this.deps.enabled() || (cur.rec.contextTokens ?? 0) < 100_000) return;
+      // A failed command could replace the open card. Try again after
+      // the next turn, when there is no decision or queued work to displace.
+      const { card, cleared } = this.deps.host.getCardState(cur.rec);
+      if (cur.rec.queue.length || (card?.needs === 'you' && !cleared)) return;
       this.wake(row, '/compact Keep the project charter, current task identities, open questions, decisions and unfinished user requests. The runner supplies the current shared project records on the next message.');
     }, tokens >= 150_000 ? 0 : COMPACT_MS));
   }

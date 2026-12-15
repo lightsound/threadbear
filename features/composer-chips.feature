@@ -26,6 +26,14 @@ Feature: The chips under the message box
     And the "permission" menu shows "Full access" ticked
 
   @composer.modelpicker
+  Scenario: Opening the picker brings in newly available Codex models
+    Given Codex will list a new model on the next refresh
+    Then the "model" menu has no row "[ ] GPT-6.4-Sol"
+    When I open the model picker
+    Then the "model" menu has a row "[ ] GPT-6.4-Sol"
+    And the model chip says "Claude · Fable 5.1"
+
+  @composer.modelpicker
   Scenario: The model picker lists the models, marking the default
     Then the "model" menu has a row "[x] Fable 5.1 *"
     And the "model" menu has a row "[ ] Opus 5.5"
@@ -165,6 +173,25 @@ Feature: The chips under the message box
     And I click "Big Pickle" in the model picker
     Then the "model" menu has no row "[ ] High"
     And the "model" menu has no row "[x] High"
+
+  # Codex's Persistent mode (12 Dec 2026): a switch under the effort bar, only
+  # for a model whose model list offers it. Off goes back to the level the
+  # thread runs at with none picked: this login's own, High.
+  @composer.modelpicker
+  Scenario: Persistent mode is a switch for a Codex model that offers it
+    When I open the model picker
+    And I click "Pool: Personal" in the model picker
+    And I click "Provider: Codex" in the model picker
+    And I click "GPT-6.3-Astra" in the model picker
+    Then the "model" menu has a row "[ ] Persistent mode"
+    When I pick "Persistent mode" from the "model" menu
+    Then the model chip says "Personal · GPT-6.3-Astra · Persistent"
+    And the "model" menu has a row "[x] Persistent mode"
+    When I pick "Persistent mode" from the "model" menu
+    Then the model chip says "Personal · GPT-6.3-Astra · High"
+    When I open the model picker
+    And I click "GPT-6.1-Sol" in the model picker
+    Then the "model" menu has no row "[ ] Persistent mode"
 
   # The Login line under the effort levels (Mike's pick, 12 Nov): the Swift
   # app is frozen with its "Pinned to … · Unpin" line, so these are GPUI's.

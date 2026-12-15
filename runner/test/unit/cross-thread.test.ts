@@ -1,4 +1,4 @@
-// Cross-thread sharing (src/cross-thread.ts, experiments/crossThreadSharing.md):
+// Cross-thread sharing (src/cross-thread.ts, docs/guide.md "Between related threads"):
 // turn-start sibling briefs (zero LLM calls) and Haiku->Opus Librarian relays
 // gated by target status, permission ceilings, outside taint, and anti-ping-pong.
 import { test } from 'node:test';
@@ -251,7 +251,7 @@ function setupCrossThread(opts: {
   return { h, root, misc, projects, librarian, shortlistCalls, gateCalls, asksShortlistCalls, asksGateCalls, finish, finishAsking, sentTo, summaryOf };
 }
 
-test('experiment off injects no turn-start siblings and makes no cross-thread librarian calls', async () => {
+test('switched off (cloud boxes) it injects no turn-start siblings and makes no cross-thread librarian calls', async () => {
   const s = setupCrossThread({ enabled: false });
   const first = s.h.runner.create({ text: 'Fix Neon billing on Convex Gemini key', cwd: s.misc, accountId: 'claude-3' }).thread;
   await s.finish(first.id, 'Moved starred Neon to personal Antigravity plan.');

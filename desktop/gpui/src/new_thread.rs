@@ -11,6 +11,8 @@ use crate::style::{self, size};
 use crate::{call, icons, now_ms};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -26,6 +28,9 @@ use threadbear_core::new_thread::{
 };
 use threadbear_core::new_thread_stats::NewThreadStatsPrefs;
 use threadbear_core::reducer::ImageRef;
+
+/// Below this pane width the pool list and chart controls each get one row.
+pub(crate) const FULL_PAGE_WIDTH: f32 = 900.;
 
 /// Everything about the new thread being written; the app holds one.
 pub(crate) struct NewThreadState {
@@ -46,7 +51,8 @@ pub(crate) struct NewThreadState {
     /// `threads.create` while the box still has those settings.
     pub(crate) warm_asked: Option<Value>,
     pub(crate) warm: Option<(Value, String)>,
-    /// The collapsible bottom Floating Active Horizon (new_thread_stats.rs).
+    /// The whole pane in unzoomed points, even when the chart is closed.
+    pub(crate) pane_width: f32,
     pub(crate) stats: crate::new_thread_stats::NewThreadStatsState,
 }
 
@@ -62,8 +68,13 @@ impl NewThreadState {
             focus_pending: false,
             warm_asked: None,
             warm: None,
+            pane_width: style::MAX_CONTENT_WIDTH,
             stats: crate::new_thread_stats::NewThreadStatsState::new(saved_stats),
         }
+    }
+
+    pub(crate) fn is_compact(&self) -> bool {
+        self.pane_width < FULL_PAGE_WIDTH
     }
 
     /// Saved when something that sticks changes (a model, a login used, the
@@ -177,13 +188,7 @@ impl Threadbear {
                     .last_models
                     .get(&provider)
                     .cloned(),
-                effort: self
-                    .new_thread
-                    .prefs
-                    .remembered
-                    .last_efforts
-                    .get(&provider)
-                    .cloned(),
+                effort: self.new_thread.prefs.remembered.effort_for(&provider),
                 permission_mode: d.permission(),
                 cwd: d.cwd(),
                 ..Default::default()
@@ -377,7 +382,8 @@ impl Threadbear {
         }
         // The folder and a picked login or pool were for this thread; the
         // next one starts from the defaults again. The model, effort and mode
-        // stick (Remembered).
+        // stick (Remembered), but not Persistent mode, which was for this one.
+        self.new_thread.prefs.remembered.persistent_for = None;
         let picks = &mut self.new_thread.picks;
         *picks = NewThreadPicks {
             runner: None,
@@ -433,12 +439,18 @@ impl Threadbear {
             self.new_thread.picks.cwd = Some(cwd.to_owned());
         }
         if let Some(account) = params["accountId"].as_str() {
+            self.new_thread.picks.pin_source = params["pinSource"]
+                .as_str()
+                .map(str::to_owned)
+                .or_else(|| self.with_draft(&logins, |d| d.pool_id()))
+                .or_else(|| self.new_thread.picks.pin_source.clone());
             self.new_thread.picks.account = Some(account.to_owned());
             self.new_thread.picks.pool = None;
             self.new_thread.picks.provider = None;
         }
         if let Some(pool) = params["poolId"].as_str() {
             let provider = params["provider"].as_str().map(str::to_owned);
+            self.new_thread.picks.pin_source = None;
             self.new_thread.picks.account = None;
             self.new_thread.picks.pool = Some(pool.to_owned());
             self.new_thread.picks.provider = provider.clone();
@@ -505,6 +517,7 @@ impl Threadbear {
             cx.notify();
             return;
         }
+        picks.pin_source = None;
         picks.runner = runner.clone();
         picks.cwd = None;
         picks.account = None;
@@ -1010,6 +1023,8 @@ impl Threadbear {
             0.40
         };
         let stats_horizon = self.render_new_thread_stats(cx);
+        let app = cx.entity().downgrade();
+        let width = self.new_thread.pane_width;
         div()
             .relative()
             .size_full()
@@ -1041,6 +1056,26 @@ impl Threadbear {
                     .child(notes),
             )
             .child(stats_horizon)
+            .child(
+                canvas(
+                    move |bounds, window, cx| {
+                        let next = f32::from(bounds.size.width) / style::zoom_scale();
+                        if (next - width).abs() > 0.5 {
+                            // Invalidate after prepaint, even with Reduce Motion.
+                            window.defer(cx, move |_, cx| {
+                                app.update(cx, |t, cx| {
+                                    t.new_thread.pane_width = next;
+                                    cx.notify();
+                                })
+                                .ok();
+                            });
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
             .into_any_element()
     }
 
@@ -1135,25 +1170,96 @@ impl Threadbear {
         }
     }
 
-    /// Compact pool rows under the composer: each pool on its own line with
-    /// provider logos left of every login name and dual 5h / weekly micro-bars.
     fn render_pool_room_groups(
         &mut self,
-        groups: Vec<PoolRoomGroup>,
+        mut groups: Vec<PoolRoomGroup>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let compact = self.new_thread.is_compact();
         let show_labels = groups.iter().any(|g| !g.title.is_empty());
+        let inset = if compact { 16. } else { 24. };
+        let mut menu = None;
+        if compact && groups.len() > 1 {
+            // A pin clears the pool, so find the row that contains the login.
+            let source = self.new_thread.picks.pin_source.as_deref();
+            let index = groups
+                .iter()
+                .position(|g| g.active)
+                .or_else(|| {
+                    groups.iter().position(|g| {
+                        Some(g.id.as_str()) == source && g.cards.iter().any(|c| c.selected)
+                    })
+                })
+                .or_else(|| {
+                    groups
+                        .iter()
+                        .position(|g| g.cards.iter().any(|c| c.selected))
+                })
+                .unwrap_or_default();
+            let choices: Vec<_> = groups
+                .iter()
+                .map(|g| (g.id.clone(), g.title.clone(), g.active))
+                .collect();
+            let group = groups.remove(index);
+            let app = cx.entity().downgrade();
+            menu = Some(
+                crate::highlights::tipped_as(
+                    div().id("new-thread-pool"),
+                    "Choose a pool for this thread",
+                    Role::GenericContainer,
+                )
+                .child(crate::popup_host::dropdown_button(
+                    "new-thread-pools",
+                    Button::new("new-thread-pool-btn")
+                        .label(group.title.clone())
+                        .ghost()
+                        .compact()
+                        .xsmall()
+                        .max_w(px(78.))
+                        .dropdown_caret(true),
+                    px(170.),
+                    move |mut menu, _, _, _| {
+                        menu = menu.scrollable(true).max_h(px(360.));
+                        for (id, title, active) in &choices {
+                            let (app, id) = (app.clone(), id.clone());
+                            menu = menu.item(
+                                PopupMenuItem::new(title.clone()).checked(*active).on_click(
+                                    move |_, _, cx| {
+                                        app.update(cx, |t, cx| {
+                                            t.change_new_draft(&json!({"poolId": id}), cx)
+                                        })
+                                        .ok();
+                                    },
+                                ),
+                            );
+                        }
+                        menu
+                    },
+                )),
+            );
+            groups = vec![group];
+        }
+        let label_width = if menu.is_some() { 88. } else { 58. };
+        let available = self.new_thread.pane_width.min(style::MAX_CONTENT_WIDTH)
+            - 2. * inset
+            - if show_labels { label_width + 10. } else { 0. };
         let accent = style::accent(cx);
         let secondary = style::secondary_text(cx);
         let faint = style::faint_text(cx);
         v_flex()
             .w_full()
             .max_w(px(style::MAX_CONTENT_WIDTH))
-            .px(px(24.))
+            .px(px(inset))
             .gap(px(8.))
-            .children(groups.into_iter().map(|group| {
+            .children(groups.into_iter().map(|mut group| {
+                let hidden = if compact {
+                    group.take_overflow(available)
+                } else {
+                    Vec::new()
+                };
                 let active = group.active;
                 let title = group.title;
+                let id = group.id;
                 h_flex()
                     .w_full()
                     .items_center()
@@ -1161,7 +1267,7 @@ impl Threadbear {
                     .when(show_labels, |row| {
                         row.child(
                             h_flex()
-                                .w(px(58.))
+                                .w(px(label_width))
                                 .flex_none()
                                 .items_center()
                                 .gap(px(5.))
@@ -1170,8 +1276,9 @@ impl Threadbear {
                                         div().flex_none().size(px(5.)).rounded_full().bg(accent),
                                     )
                                 })
-                                .child(
-                                    div()
+                                .child(match menu.take() {
+                                    Some(selector) => selector.into_any_element(),
+                                    None => div()
                                         .text_size(px(11.))
                                         .font_weight(if active {
                                             FontWeight::SEMIBOLD
@@ -1180,25 +1287,80 @@ impl Threadbear {
                                         })
                                         .text_color(if active { secondary } else { faint })
                                         .truncate()
-                                        .child(title),
-                                ),
+                                        .child(title)
+                                        .into_any_element(),
+                                }),
                         )
                     })
                     .child(
-                        div().flex_1().flex().flex_wrap().gap(px(7.)).children(
-                            group
-                                .cards
-                                .into_iter()
-                                .map(|room| self.render_room_card(room, cx)),
-                        ),
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .when(!compact, |row| row.flex_wrap())
+                            .gap(px(if compact { 6. } else { 7. }))
+                            .children(
+                                group
+                                    .cards
+                                    .into_iter()
+                                    .map(|room| self.render_room_card(room, id.clone(), cx)),
+                            )
+                            .when(!hidden.is_empty(), |row| {
+                                row.child(Self::render_more_logins(id, hidden, cx))
+                            }),
                     )
             }))
+    }
+
+    fn render_more_logins(
+        source: String,
+        hidden: Vec<RoomCard>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let app = cx.entity().downgrade();
+        crate::popup_host::dropdown_button(
+            "more-logins",
+            Button::new("more-logins-btn")
+                .label(format!("+{}", hidden.len()))
+                .small()
+                .compact()
+                .ghost()
+                .tooltip("Show the remaining logins in this pool"),
+            px(230.),
+            move |mut menu, _, _, _| {
+                menu = menu.scrollable(true).max_h(px(360.));
+                for card in &hidden {
+                    let (app, id, source) = (app.clone(), card.id.clone(), source.clone());
+                    menu = menu.item(
+                        PopupMenuItem::new(format!("{} · {}", card.label, card.line))
+                            .icon(icons::provider_mark(&card.provider))
+                            .on_click(move |_, _, cx| {
+                                app.update(cx, |t, cx| t.pin_room_card(&id, &source, cx))
+                                    .ok();
+                            }),
+                    );
+                }
+                menu
+            },
+        )
+    }
+
+    fn pin_room_card(&mut self, id: &str, source: &str, cx: &mut Context<Self>) {
+        self.new_thread.picks.pin_source = Some(source.to_owned());
+        self.new_thread.picks.pool = None;
+        self.new_thread.picks.provider = None;
+        self.new_thread.picks.account = Some(id.to_owned());
+        cx.notify();
     }
 
     /// Compact login pill: provider logo left of name, dual 5-hour + weekly
     /// micro-bars (calm neutral grey when empty, never red), rich hover tip.
     /// A click pins the draft to that login.
-    fn render_room_card(&mut self, room: RoomCard, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_room_card(
+        &mut self,
+        room: RoomCard,
+        source: String,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let id = room.id.clone();
         let tip = room.tooltip.clone();
         let selected = room.selected;
@@ -1249,7 +1411,11 @@ impl Threadbear {
                 Toggled::False
             })
             .aria_label(tip.clone())
-            .min_w(px(96.))
+            .min_w(px(if self.new_thread.is_compact() {
+                76.
+            } else {
+                96.
+            }))
             .max_w(px(160.))
             .gap(px(5.))
             .px(px(9.))
@@ -1262,11 +1428,7 @@ impl Threadbear {
             .cursor_pointer()
             .tip(tip)
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                // Pins the draft to that login, like the picker's "Pin to a login".
-                this.new_thread.picks.pool = None;
-                this.new_thread.picks.provider = None;
-                this.new_thread.picks.account = Some(id.clone());
-                cx.notify();
+                this.pin_room_card(&id, &source, cx);
             }))
             .child(
                 h_flex()
@@ -1408,12 +1570,13 @@ pub(crate) fn automation(
                     t.new_thread.picks.cwd = Some(cwd.to_owned());
                 }
                 if let Some(account) = cmd["account"].as_str() {
-                    t.new_thread.picks.account = Some(account.to_owned());
+                    t.change_new_draft(&json!({"accountId": account}), cx);
                 }
                 // A pool picked for the draft (null: back to the folder's or
                 // the last one), and which of a mixed pool's providers. Both
                 // unpin it, as the Swift `options` does.
                 if let Some(pool) = cmd.get("pool") {
+                    t.new_thread.picks.pin_source = None;
                     t.new_thread.picks.pool = pool.as_str().map(str::to_owned);
                     t.new_thread.picks.account = None;
                 }
@@ -1465,9 +1628,7 @@ fn new_thread_dump_line(app: &Entity<Threadbear>, cx: &App) -> String {
             .new_thread
             .prefs
             .remembered
-            .last_efforts
-            .get(&provider)
-            .cloned()
+            .effort_for(&provider)
             .unwrap_or_else(|| "default".to_owned());
         let ask = d.permission() == "ask";
         format!(

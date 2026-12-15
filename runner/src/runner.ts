@@ -141,7 +141,7 @@ import {
 import { cutSafely } from './safe-cut.ts';
 import { DRAIN_MAX_OLD_MS, DRAIN_SETTLE_MS, FOLDER_CACHE_MS, LIVE_POLL_MS, LIVE_SHARE_MS, NO_WAKE_TIME, SAVE_RETRY_MS, UNTIL_RESTART } from './runner/timings.ts';
 export { DRAIN_MAX_OLD_MS, DRAIN_SETTLE_MS, LIVE_POLL_MS, LIVE_SHARE_MS, NO_WAKE_TIME, SAVE_RETRY_MS, UNTIL_RESTART };
-import { CARRY_ON_BACK, CARRY_ON_MOVED, CARRY_ON_NETWORK, CARRY_ON_RESTART, CARRY_ON_SIGNED_OUT, CARRY_ON_TOKEN, STOPPED_WORK_WAKES, UNREAD_SHELLS_WAKE, WROTE_INSTEAD, isCarryOn, isUnreadShellsNudge, unreadShellsMessage } from './runner/carry-on.ts';
+import { CARRY_ON_BACK, CARRY_ON_MOVED, CARRY_ON_NETWORK, CARRY_ON_RESTART, CARRY_ON_SIGNED_OUT, CARRY_ON_TOKEN, SILENT_WAKE_CAP_NOTE, SILENT_WAKE_GAVE_UP_NOTE, SILENT_WAKE_MAX, SILENT_WAKE_MESSAGE, SILENT_WAKE_REASON, STOPPED_WORK_WAKES, UNREAD_SHELLS_WAKE, WROTE_INSTEAD, isCarryOn, isSilentWakeNudge, isUnreadShellsNudge, isWakeNudge, unreadShellsMessage } from './runner/carry-on.ts';
 export { CARRY_ON_BACK, CARRY_ON_MOVED, CARRY_ON_NETWORK, CARRY_ON_RESTART, CARRY_ON_SIGNED_OUT, CARRY_ON_TOKEN, WROTE_INSTEAD };
 import { askedLine, checkImages, checkVideos, cleanTitle, fromMike, isAutomaticInput, oneLine, scheduledMessageId, titleFrom, userMessage } from './runner/messages.ts';
 export { askedLine, cleanTitle, oneLine, scheduledMessageId, titleFrom };
@@ -266,7 +266,7 @@ export type RunnerUpdates = {
 // and a folder move.
 export type ThreadActivity =
   | { kind: 'turn.start'; threadId: string }
-  // Mike wrote in it (crossThreadSharing: asks his words settle on other
+  // Mike wrote in it (cross-thread sharing: asks his words settle on other
   // threads' cards, cross-thread.ts).
   | { kind: 'owner-message'; threadId: string }
   // A turn its CLI opened by itself (after a background job) completed: it
@@ -287,6 +287,7 @@ export type UsageSink = {
   record(accountId: string, reading: UsageReading): void;
   // When a live timed block expires, if still active (UsageStore.blockedUntil).
   blockedUntil?(accountId: string): number | undefined;
+  sharedSpendRetryAt?(accountId: string): number | undefined;
   // Whether that block is a Claude spend limit's (UsageStore.spendLimitHeld).
   spendLimitHeld?(accountId: string): boolean;
   // Fired when what it knows changes enough to tell clients (UsageStore's
@@ -367,6 +368,8 @@ export type Turn = {
   command?: boolean;
   // A compaction or clear cannot schedule another compaction on this context.
   skipIdleCompaction?: boolean;
+  // Only the runner's own /compact can carry a quiet result forward.
+  idleCompaction?: true;
   // A compaction, review or clear: the CLI can't take words into it, so
   // they wait for the next turn. A skill's turn is an ordinary one.
   noSteer?: boolean;
@@ -431,6 +434,16 @@ export type Turn = {
   // wakeToCheck), so how it ends says whether Mike is needed (completeTurn).
   wakeCheck?: true;
   cliStarted?: boolean; // the CLI is running a turn for it (not just an approval)
+  // Evidence that this CLI-opened turn woke from a finished background job
+  // (wokeBy, a cliTurn completion note, or withdrawing an unread-shells nudge).
+  wokeFromJob?: boolean;
+  // Accepted non-empty own assistant text emitted in this turn (preserved even
+  // if a trailing whitespace-only block overwrites lastText).
+  sawText?: boolean;
+  // Started by the runner's one-time nudge for a wordless background wake.
+  silentWakeNudge?: boolean;
+  // Mike denied a main-turn approval card in this turn (do not auto-nudge after a denial).
+  deniedApproval?: boolean;
   // A turn the CLI opened by itself while it was being released, ended
   // with it: not a Stop, so a wait for the network stays (net-wait.ts).
   released?: boolean;
@@ -595,6 +608,11 @@ export type Runtime = {
   // stopping save waits for.
   restoreSetup?: Promise<void>;
   session?: AgentSession;
+  // Silent-wake nudges sent since the last non-runner message (capped at
+  // SILENT_WAKE_MAX, separate from stoppedWorkWakes), and whether the last
+  // nudge itself came back wordless (so follow-up empty wakes do not loop).
+  silentWakeNudges?: number;
+  silentWakeGaveUp?: boolean;
   // A CLI started ahead of this new thread (runner/warm-start.ts), until
   // its first start takes it or finds it doesn't fit.
   spare?: Spare;
@@ -923,7 +941,7 @@ export type RunnerDeps = {
   // The runner's own small-model calls (models/index.ts), for titles.
   // Absent in most tests, which then keep the first-line title.
   models?: Pick<Models, 'generate'> & { isPrivateFolder?(cwd: string): boolean };
-  // Cross-thread sharing (cross-thread.ts, crossThreadSharing experiment).
+  // Cross-thread sharing (cross-thread.ts).
   crossThreadOn?: () => boolean;
   // Projects (projects.ts): their folders' patches, the brief a session
   // starts with, and the summary's `projects`. Started by start().
@@ -1182,6 +1200,9 @@ export class Runner {
   // The `agy` groups turns ran out of, held at 0% until their reset or a
   // reading with more room in them (recordAntigravityGroupDry).
   groupDry = new Map<string, Map<AntigravityModelGroup, { window: UsageWindow; until: number; room: number }>>();
+  // Claude model-specific windows turns ran out of (e.g. Weekly Fable), held
+  // at 0% until their reset or a reading with more room than refused at.
+  claudeModelDry = new Map<string, Map<string, { window: UsageWindow; until: number; room: number }>>();
   // Logins limit-recheck.ts read back with room after a turn ran them dry
   // (recordReading). A pool thread waiting on its own one carries on there
   // (armRoomTimer); running dry again takes it out (markRanDry).
@@ -1386,7 +1407,7 @@ export class Runner {
     for (const st of this.threads.values()) {
       try {
         // Coordinators start their queues when the runner is listening.
-        if (!this.coordinators?.forThread(st.rec.id) && st.rec.queue.some(q => q.reviewId || q.waitForRoom) && this.bucket(st.rec) === 'inbox') this.kickQueue(st);
+        if (!this.coordinators?.forThread(st.rec.id) && st.rec.queue.some(q => q.reviewId || q.waitForRoom || isSilentWakeNudge(q)) && this.bucket(st.rec) === 'inbox') this.kickQueue(st);
       } catch (e) {
         this.recoveryFailed(st, e);
       }
@@ -1396,7 +1417,9 @@ export class Runner {
     this.armPrWatch();
     // Threads hibernating until GitHub workflow runs finish (runner/ci-runs.ts).
     this.resumeRunsWaits();
-    // Waits for room are in thread.json, so they outlive a restart.
+    // Connect the saved spend deadlines to local login ids before the
+    // first check of waits restored from thread.json.
+    this.accountsShown = accountsKey(this.safeAccounts());
     this.armRoomTimer();
     // So are waits for the network.
     this.armNetTimer(true);
@@ -1407,7 +1430,6 @@ export class Runner {
       this.log.warn('could not look over the rule cards', { error: String((e as Error)?.message ?? e) });
     }
     this.log.info('runner loaded threads', { count: this.threads.size });
-    this.accountsShown = accountsKey(this.safeAccounts());
     this.poolsShown = JSON.stringify(this.pools());
     if (!opts.deferBackground) this.startBackground();
   }
@@ -1426,6 +1448,13 @@ export class Runner {
       this.armRoomTimer();
     }));
     this.armRescan();
+  }
+
+  // Keep the current choices available while a picker is open. A new CLI
+  // bypasses the cooldown through clisChanged, even during an older read.
+  refreshPickerModels(): void {
+    const now = this.clock.now();
+    void this.probeModels((a) => a.provider === 'codex' && now - (this.probedAt.get(a.id) ?? -Infinity) >= 60_000);
   }
 
   // Each login has an independent, bounded read. Concurrent callers
@@ -1576,15 +1605,24 @@ export class Runner {
     // Another email signed into the same login folder doesn't inherit the
     // previous email's ran-dry block or room threshold.
     const prevEmail = this.dryEmail?.get(accountId) ?? this.safeAccounts().find((a) => a.id === accountId)?.email;
-    if (reading.email && prevEmail && reading.email.toLowerCase() !== prevEmail.toLowerCase()) {
+    const switched = reading.email && prevEmail && reading.email.toLowerCase() !== prevEmail.toLowerCase();
+    if (switched) {
       this.ranDry.delete(accountId);
       this.dryRoom.delete(accountId);
       this.dryEmail?.delete(accountId);
+      this.claudeModelDry.delete(accountId);
     }
     // Only windows that can decide: Gemini's Claude and GPT group out says
     // nothing about the Gemini models its threads run on. Where the login
     // runs both groups (`agy`), either one coming back lifts a block.
     reading = this.holdAntigravityGroups(accountId, reading);
+    reading = { ...reading, windows: this.holdClaudeModelWindows(accountId, reading.windows) };
+    // The plan endpoint cannot measure a separate spend cap. Update the
+    // bars without moving its retry time or waking waiting threads early.
+    if (!switched && usage.spendLimitHeld?.(accountId)) {
+      usage.record(accountId, { ...reading, blocked: undefined });
+      return;
+    }
     const deciding = decidingWindows(reading);
     const account = this.safeAccounts().find((a) => a.id === accountId);
     const bothGroups = account && antigravityRunsBothGroups(account) ? antigravityBestGroupRoom(reading.windows) : undefined;
@@ -1959,11 +1997,12 @@ export class Runner {
     }
     const coordinator = this.coordinators?.forThread(rec.id);
     const coordinatorInput = (q: QueuedSend) => Boolean(coordinator && (q.origin === 'runner' || fromMike(q.text, q)));
-    const keptQueue = rec.queue.filter(q => q.reviewId || ((q.waitForRoom || coordinatorInput(q)) && !this.scheduledDelivery(st, q.turnId, 0, q.origin ?? null)?.started));
+    const keepSilentWake = (q: QueuedSend) => isSilentWakeNudge(q) && this.bucket(rec) === 'inbox' && !rec.interruptedMessages?.length;
+    const keptQueue = rec.queue.filter(q => q.reviewId || ((q.waitForRoom || coordinatorInput(q) || keepSilentWake(q)) && !this.scheduledDelivery(st, q.turnId, 0, q.origin ?? null)?.started));
     if (rec.waitingForRoom && rec.queue.some(q => q.waitForRoom) && !keptQueue.some(q => q.waitForRoom)) delete rec.waitingForRoom;
     // A stale thread.json may still hold an input whose receipt is already
     // in the log. It was delivered; neither replay it nor call it unsent.
-    rec.queue = rec.queue.filter(q => !q.reviewId && !q.waitForRoom && !coordinatorInput(q));
+    rec.queue = rec.queue.filter(q => !q.reviewId && !q.waitForRoom && !coordinatorInput(q) && !keepSilentWake(q));
     if (rec.queue.length) {
       const texts = rec.queue.map((q) => q.text).filter(Boolean);
       // Someone's words, not only the runner's or a schedule's: a resume after
@@ -2074,7 +2113,7 @@ export class Runner {
     const unread = !rt.turn && rt.wakeTimer && this.adapters[rt.sessionProvider ?? rec.provider]?.nudgesUnreadShells ? this.unreadAwaited(st) : [];
     const queueOk = nudges > 0 ? rec.queue.every(isAutomaticInput) : rec.queue.length === 0;
     const tell = (unread.length > 0 || nudges > 0) && this.bucket(rec) === 'inbox' && !rec.interruptedMessages?.length && queueOk && !this.coordinators?.dispatchRefusal(rec.id) && (nudges > 0 || (rec.stoppedWorkWakes ?? 0) < STOPPED_WORK_WAKES);
-    if (nudges > 0) this.withdrawNudge(st);
+    if (nudges > 0) this.withdrawNudge(st, { unreadShellsOnly: true });
     if (tell) {
       const what = rt.finished.filter((t) => unread.includes(t.id)).map((t) => `${t.description || t.type} (it had finished; you hadn't read its result yet)`);
       rec.stoppedWork = { what: [...(rec.stoppedWork?.what ?? []), ...(what.length ? what : ['a background shell that had finished; you hadn\'t read its result yet'])], at: this.isoNow() };
@@ -2611,7 +2650,7 @@ export class Runner {
     const { rec, rt } = st;
     if (card) return false;
     // Its nudge is queued (a draining runner's goes across first): not Mike's yet.
-    if (rec.queue.some(isUnreadShellsNudge)) return true;
+    if (rec.queue.some(isWakeNudge)) return true;
     const ids = rt.awaitedShells;
     if (!ids?.length) return false;
     // One still running, or one ended and unread with its wake grace on.
@@ -2954,6 +2993,8 @@ export class Runner {
     if (fromMike(text, opts)) delete rec.lateChecks;
     if (opts.origin !== 'runner') {
       rt.hookTurns = undefined;
+      rt.silentWakeNudges = undefined;
+      rt.silentWakeGaveUp = undefined;
       delete rec.stoppedWorkWakes;
     }
     // Copy images into the thread's own media folder now, so a queued
@@ -3434,7 +3475,9 @@ export class Runner {
     if (msg.outside) rt.turn.outside = msg.outside;
     // Holds switched off: nothing this turn passes on is held (runner/outside.ts).
     if ((msg.outside || rec.outside) && this.outsideHoldOn()) rt.turn.hadOutside = msg.outside ?? rec.outside!.source;
-    rt.turn.skipIdleCompaction = /^\/(compact|clear)(?:\s|$)/i.test(msg.text.trimStart());
+    const maintenance = /^\/(compact|clear)(?:\s|$)/i.exec(msg.text.trimStart());
+    rt.turn.skipIdleCompaction = Boolean(maintenance);
+    if (msg.origin === 'runner' && maintenance?.[1]?.toLowerCase() === 'compact') rt.turn.idleCompaction = true;
     rt.turn.inputs = new Map([[msg.turnId, messageSeq]]);
     if (!isCarryOn(msg)) rt.turn.newWork = true;
     if (fromMike(msg.text, msg)) rt.turn.byMike = true;
@@ -3442,6 +3485,7 @@ export class Runner {
     if (msg.byOwner && this.crossThreadOn?.()) this.tellActivity({ kind: 'owner-message', threadId: rec.id });
     this.noteFromThread(st, rt.turn, msg.text, messageSeq);
     if (msg.wakeReason === COORDINATOR_TASK_WAKE) rt.turn.fromCoordinatorTasks = true;
+    if (isSilentWakeNudge(msg)) rt.turn.silentWakeNudge = true;
     if (msg.ceiling !== undefined) rt.turn.ceilings = new Map([[msg.turnId, msg.ceiling]]);
     // New work from Mike or a sender with Full: what follows is his call,
     // whatever the session holds from before (Gemini's fourth review), once
@@ -4049,6 +4093,7 @@ export class Runner {
         // Once the turn has its summary, that is the reply: Codex's final
         // answer after it folds away in the app and isn't the preview.
         if (ev.type === 'assistant.text' && !rt.turn?.summarized && !rt.turn?.headline && ev.text.trim()) rec.preview = oneLine(ev.text, LIMITS.previewChars);
+        if (own && ev.type === 'assistant.text' && ev.text.trim() && rt.turn) rt.turn.sawText = true;
         // end_turn's call and its result move the reply phase (reply-phase.ts):
         // what the result took, refused or added, and what it writes.
         let ended: ReplyOut | undefined;
@@ -4167,18 +4212,19 @@ export class Runner {
           this.ranDry.delete(id);
           this.dryRoom.delete(id);
           this.dryEmail?.delete(id);
+          this.claudeModelDry.delete(id);
         }
         // A login that just ran dry: the reading its CLI took after the turn
         // is what it ran dry at, if less than the reading before it.
         const was = this.dryRoom.get(id);
         const now = this.clock.now();
         const provider = rt.sessionProvider ?? rec.provider;
-        const noRecheck = !this.adapters[provider]?.readLimits;
+        // Claude's plan read is optional. A year token alone has none.
+        const needsFallbackEnd = provider === 'claude' || !this.adapters[provider]?.readLimits;
         let dry = was !== undefined && (this.ranDry.get(id) ?? 0) > now;
         // A Claude login told by its own CLI that it's allowed again (extra
-        // usage switched on, a limit lifted early): back. Nothing rechecks
-        // it, so nothing else would lift an end markRanDry took, which can be
-        // a reset days off. Not Grok's: its CLI can read room while billing
+        // usage switched on, a limit lifted early): back. Its plan read
+        // may be unavailable for days. Not Grok's: its CLI can read room while billing
         // refuses (a 402), so its block holds until its own end. Nor a
         // spend limit's: the reading is of the plan's windows, which that
         // cap isn't one of, so another session's "allowed" says nothing.
@@ -4190,14 +4236,14 @@ export class Runner {
         }
         // When a block no window explains ends, if the CLI said and it's ahead.
         const ownEnd = o.blocked && o.blockedUntil !== undefined && o.blockedUntil > now ? o.blockedUntil : undefined;
-        // Else, on a login no limit recheck reads (Claude), the documented 30
+        // Else, if a recheck may be unavailable, the documented 30
         // minutes: markRanDry may never come (a pinned thread doesn't mark,
         // a restart or a turn that completes skips it), and nothing else
         // would end it. A window at its limit still wins (UsageStore.record).
         // An end an earlier reading named (days off, say) stands: a later
         // rejection naming none doesn't cut it to those 30 minutes.
-        const named = o.blocked && noRecheck ? this.usage?.blockedUntil?.(id) : undefined;
-        const end = ownEnd ?? (o.blocked && noRecheck ? Math.max(now + UNKNOWN_WAIT_MS, named ?? 0) : undefined);
+        const named = o.blocked && needsFallbackEnd ? this.usage?.blockedUntil?.(id) : undefined;
+        const end = ownEnd ?? (o.blocked && needsFallbackEnd ? Math.max(now + UNKNOWN_WAIT_MS, named ?? 0) : undefined);
         if (dry && was !== undefined) {
           const deciding = decidingWindows(o);
           const least = o.blocked ? 0 : deciding.length ? Math.min(...deciding.map((w) => w.remainingPercent)) : was;
@@ -4209,7 +4255,7 @@ export class Runner {
         }
         try {
           this.usage?.record(id, {
-            windows: o.windows,
+            windows: this.holdClaudeModelWindows(id, o.windows),
             // While it's dry the store keeps it blocked until the runner's
             // end for it, whatever this session's reading says (a 402 while
             // Grok still reads room, or another session's), so limit-recheck
@@ -4256,7 +4302,10 @@ export class Runner {
         // It reads the results that woke it, in a turn of Mike's too.
         else this.pruneAwaited(st);
         rt.turn!.cliStarted = true;
-        if (o.note) this.emit(st, { type: 'system.note', text: o.note }, rt.turn!.turnId);
+        if (o.note) {
+          if (rt.turn!.auto) rt.turn!.wokeFromJob = true;
+          this.emit(st, { type: 'system.note', text: o.note }, rt.turn!.turnId);
+        }
         break;
       case 'endTurnNudge':
         // Sent back for a card under a reply already written: that reply
@@ -4412,6 +4461,7 @@ export class Runner {
           }
           if (r.outcome === 'completed' && hadSay) delete rt.awaitedShells;
           turn.endTurnShells = undefined;
+          turn.sawText = undefined;
           this.reply(st, { kind: 'message' });
           turn.wake = undefined;
           if (r.outcome === 'failed' && r.error) this.emit(st, { type: 'error', message: r.error }, turn.turnId);
@@ -4487,6 +4537,29 @@ export class Runner {
     }
   }
 
+  // A background wake turn ended without writing any reply or calling
+  // end_turn, with nothing else still running: ask the agent once to report
+  // where things stand, rather than leaving the thread in the inbox showing
+  // its old "waiting for..." text.
+  private nudgeSilentWake(st: ThreadState): boolean {
+    const { rec, rt } = st;
+    if (this.stopping || rt.deleted || rt.turn || rec.queue.length || rec.interruptedMessages?.length || this.bucket(rec) !== 'inbox') return false;
+    if (this.coordinators?.dispatchRefusal(rec.id)) return false;
+    if (rt.silentWakeGaveUp) return false;
+    const nudges = rt.silentWakeNudges ?? 0;
+    if (nudges >= SILENT_WAKE_MAX) return false;
+    try {
+      rt.silentWakeNudges = nudges + 1;
+      this.sendTo(st, SILENT_WAKE_MESSAGE, [], { origin: 'runner', queue: true, wakeReason: SILENT_WAKE_REASON, ...this.carryOnCeiling(st) });
+      this.log.info('nudged a thread whose background wake ended without a reply', { threadId: rec.id });
+      return true;
+    } catch (e) {
+      rt.silentWakeNudges = nudges || undefined;
+      this.log.error('could not nudge a thread whose background wake ended without a reply', { threadId: rec.id, error: String(e) });
+      return false;
+    }
+  }
+
   // Awaited shells (the last turn ended waiting on them) that have ended.
   private unreadAwaited(st: ThreadState): string[] {
     const going = new Set(st.rt.tasks.map((t) => t.id));
@@ -4496,14 +4569,22 @@ export class Runner {
   // Takes back the runner's nudge while it's still queued (the CLI woke
   // after all, someone else wrote, or the thread was put away), uncounted.
   // Found by its mark on the queued message, so one a handover carried
-  // across is found too.
-  withdrawNudge(st: ThreadState): void {
-    const { rec } = st;
-    const left = rec.queue.filter((m) => !isUnreadShellsNudge(m));
-    if (left.length === rec.queue.length) return;
-    rec.queue = left;
-    if (rec.stoppedWorkWakes) rec.stoppedWorkWakes--;
+  // across is found too. Returns whether an unread-shells nudge was taken back.
+  withdrawNudge(st: ThreadState, opts?: { unreadShellsOnly?: boolean }): boolean {
+    const { rec, rt } = st;
+    const match = opts?.unreadShellsOnly ? isUnreadShellsNudge : isWakeNudge;
+    const removed = rec.queue.filter(match);
+    if (!removed.length) return false;
+    rec.queue = rec.queue.filter((m) => !match(m));
+    const shellRemoved = removed.filter(isUnreadShellsNudge).length;
+    const silentRemoved = removed.filter(isSilentWakeNudge).length;
+    if (shellRemoved && rec.stoppedWorkWakes) rec.stoppedWorkWakes = Math.max(0, rec.stoppedWorkWakes - shellRemoved);
+    if (silentRemoved && rt.silentWakeNudges) {
+      const left = Math.max(0, rt.silentWakeNudges - silentRemoved);
+      rt.silentWakeNudges = left || undefined;
+    }
     this.markDirty(st);
+    return removed.length > 0;
   }
 
   openCliTurn(st: ThreadState): void {
@@ -4517,7 +4598,7 @@ export class Runner {
     // Mark the turn open before cancelling wakeTimer, withdrawing nudges, or
     // emitting turn.started (which calls markDirty -> queueHandoverCheck): a
     // draining runner must never see a gap with neither wakeTimer nor rt.turn.
-    rt.turn = { turnId, startedAt: this.clock.now(), interruptRequested: false, auto: true, messages: [], edited: new Set(), access: this.modeOf(rec), ...(rec.outside ? { hadOutside: rec.outside.source } : {}) };
+    rt.turn = { turnId, startedAt: this.clock.now(), interruptRequested: false, auto: true, messages: [], edited: new Set(), access: this.modeOf(rec), ...(wokeBy.length ? { wokeFromJob: true } : {}), ...(rec.outside ? { hadOutside: rec.outside.source } : {}) };
     rt.ranWith = { model: rec.model };
     try {
       this.emit(st, wokeBy.length ? { type: 'turn.started', turnId, wokeBy } : { type: 'turn.started', turnId }, turnId);
@@ -4531,7 +4612,7 @@ export class Runner {
     // The CLI woke after all: a nudge still queued for that wake would be
     // a second turn after it, and hold back its end_turn's archive or snooze
     // (Codex's and Gemini's review, 28 Nov 2026).
-    this.withdrawNudge(st);
+    if (this.withdrawNudge(st)) rt.turn.wokeFromJob = true;
     rt.finished = [];
     // Working again, so not finished for threads waiting on it.
     delete rec.finished;
@@ -4652,6 +4733,15 @@ export class Runner {
       if (said.nextPick) body.nextPick = said.nextPick;
       if (said.nextSuggested !== undefined) body.nextSuggested = said.nextSuggested;
       body.needsFrom = said.from;
+    } else if (outcome === 'completed' && turn.idleCompaction && !turn.sawText) {
+      // An empty completion would look like a new reply until the first read.
+      // Use the effective card (a postponed decision can be quiet now), or
+      // the read position for a plain reply. Never mark the conversation read.
+      const { card, cleared } = this.getCardState(rec);
+      if (card ? cleared || card.needs === 'nothing' : rec.lastSeenSeq >= rec.lastTurnCompletedSeq) {
+        body.needs = 'nothing';
+        if (prevNext) Object.assign(body, prevNext);
+      }
     }
     // Here rather than only in end_turn's handler: a refused end_turn
     // leaves the asks in the reply's text, and that thread never heard
@@ -4889,6 +4979,34 @@ export class Runner {
     // the sweep passes over it, so a stopped or failed turn needs a look as
     // much as a completed one (Codex's fifth review, 3 Dec 2026).
     if (this.waitedOnFor(rec.id).length) this.tellActivity({ kind: 'waited-on', threadId: rec.id });
+    const spoke = Boolean(turn.sawText || turn.lastText?.trim());
+    if (outcome === 'completed' && !turn.local && (said || spoke)) rt.silentWakeGaveUp = undefined;
+    const hasPendingOptionsReview = Boolean(rec.reviews?.some((review) => review.status === 'pending' && this.coordinators?.reviewAskVisible(rec.id, review.id) !== false));
+    const wordless = outcome === 'completed' && !turn.local && !turn.interruptRequested && !turn.released && !noReach && !reviewEnded && !said && !spoke &&
+      !turn.deniedApproval && !rec.needs?.afterJobs && !hasPendingOptionsReview && !nextQueued && !limitHit && !netHeld && !movedOff && !this.hasPendingReview(rec) &&
+      !rt.tasks.length && !rt.wakeTimer && !rt.finished.length && !rt.approvals.size && !rec.subagents?.some((a) => a.status === 'running');
+    if (wordless && turn.silentWakeNudge && !turn.byMike && (turn.inputs?.size ?? 0) <= 1 && !this.stopping && !rt.deleted) {
+      rt.silentWakeGaveUp = true;
+      this.emit(st, { type: 'system.note', text: SILENT_WAKE_GAVE_UP_NOTE }, turn.turnId);
+      rec.preview = oneLine(SILENT_WAKE_GAVE_UP_NOTE, LIMITS.previewChars);
+      this.markDirty(st);
+    }
+    const wordlessAutoWake = wordless && Boolean(turn.auto && turn.cliStarted && turn.wokeFromJob) && this.wakes(st) && !turn.byMike && !turn.inputs?.size;
+    const nudgedSilentWake = wordlessAutoWake && this.nudgeSilentWake(st);
+    if (owed && !rec.labReviewOwed && (nudgedSilentWake || (turn.silentWakeNudge && !said && (rt.tasks.length > 0 || Boolean(rec.subagents?.some((a) => a.status === 'running')))))) {
+      rec.labReviewOwed = owed;
+      this.markDirty(st);
+    }
+    if (wordlessAutoWake && !nudgedSilentWake && !this.stopping && !rt.deleted && !rec.interruptedMessages?.length &&
+      this.bucket(rec) === 'inbox' && !this.coordinators?.dispatchRefusal(rec.id) && (rt.silentWakeGaveUp || (rt.silentWakeNudges ?? 0) >= SILENT_WAKE_MAX)) {
+      const note = rt.silentWakeGaveUp ? SILENT_WAKE_GAVE_UP_NOTE : SILENT_WAKE_CAP_NOTE;
+      const preview = oneLine(note, LIMITS.previewChars);
+      if (rec.preview !== preview) {
+        this.emit(st, { type: 'system.note', text: note }, turn.turnId);
+        rec.preview = preview;
+        this.markDirty(st);
+      }
+    }
     // A schedule's message brought this thread out of the archive (sendTo).
     // A run that finishes with nothing for Mike puts it back, so a watcher he
     // archived doesn't land in his inbox each time it looks and finds
@@ -4902,10 +5020,11 @@ export class Runner {
     // finds nothing can't archive a question this one left for Mike.
     if (rec.unarchivedBySchedule) {
       const by = rec.unarchivedBySchedule.by;
-      const goingOn = !!limitHit || netHeld || movedOff || (outcome === 'completed' && said?.needs === 'nothing');
+      const stillRunningWork = rt.tasks.some((t) => rt.awaitedShells?.includes(t.id)) || Boolean(rec.subagents?.some((a) => a.status === 'running'));
+      const goingOn = !!limitHit || netHeld || movedOff || nudgedSilentWake || (outcome === 'completed' && (said?.needs === 'nothing' || (!said && stillRunningWork)));
       const keepForVisual = outcome === 'completed' && Boolean(turnVisualOrPinWhy(this, st, ev.seq, turn.lastText ?? ''));
       if (!goingOn || keepForVisual || rec.archivedAt || activeCoordinator) this.park(st, { kind: 'scheduleRunEnded' });
-      else if (!nextQueued && finished && !review && !this.hasPendingReview(rec) && !rec.labReviewOwed && !this.stopping) {
+      else if (!nextQueued && !nudgedSilentWake && finished && !review && !this.hasPendingReview(rec) && !rec.labReviewOwed && !this.stopping) {
         this.park(st, { kind: 'scheduleRunEnded' });
         this.emit(st, { type: 'system.note', text: 'Back in the archive: the scheduled run ended with nothing for you.' });
         this.update({ threadId: rec.id, archived: true, archivedBy: by ?? 'threadbear', noted: true });
@@ -4942,7 +5061,7 @@ export class Runner {
     // project event batch. A refused, empty or already-settled wait leaves
     // a normal report, with the preview captured when the turn ended.
     const stillBusy = outcome === 'completed' && (waitingOnProjectWork || waitingReview || Boolean(rec.labReviewOwed) || Boolean(rt.turn) || rec.queue.length > 0 || rt.tasks.length > 0 || Boolean(rec.subagents?.some((a) => a.status === 'running')));
-    const drainWaiting = outcome === 'completed' && (waitingOnProjectWork || waitingReview || Boolean(rec.labReviewOwed) || Boolean(rt.finishPending) || rt.tasks.length > 0 || Boolean(rec.subagents?.some((a) => a.status === 'running')));
+    const drainWaiting = outcome === 'completed' && (waitingOnProjectWork || waitingReview || Boolean(rec.labReviewOwed) || Boolean(rt.finishPending) || nudgedSilentWake || rt.tasks.length > 0 || Boolean(rec.subagents?.some((a) => a.status === 'running')));
     if (turn.projectReport?.toPrimary) {
       this.notify({ method: 'drain.projectWait', params: { threadId: rec.id, turnId: turn.turnId, waiting: drainWaiting } });
     }
@@ -4968,7 +5087,7 @@ export class Runner {
     const checkOwed = rec.wakeNews?.check;
     // Nor after a turn Mike's own message was in (he's there, and it would
     // only mark what he has just read: Gemini's review, 23 Nov 2026).
-    if ((turn.wakeCheck || (checkOwed !== undefined && !rec.queue.some((q) => q.turnId === checkOwed))) && !turn.byMike && !limitHit && !netHeld && !movedOff) {
+    if ((turn.wakeCheck || (checkOwed !== undefined && !rec.queue.some((q) => q.turnId === checkOwed))) && !turn.byMike && !limitHit && !netHeld && !movedOff && !nudgedSilentWake) {
       const mark = (later: boolean) => {
         if (rt.deleted || rec.archivedAt || this.bucket(rec) !== 'inbox') return;
         // Since the helper's check: a new turn, Mike has looked, or it's
@@ -6804,6 +6923,17 @@ export class Runner {
     }
     // A saved user cancellation must be read before automatic work resumes.
     if (isAutomaticInput(st.rec.queue[0]) && st.rec.interruptedMessages?.length) return false;
+    // A queued silent-wake nudge is stale if an approval or new background work
+    // opened before it dispatched (for example during an async folder pre-look).
+    if (isSilentWakeNudge(st.rec.queue[0]) && (st.rt.approvals.size > 0 || st.rt.tasks.length > 0 || st.rt.wakeTimer || st.rec.subagents?.some((a) => a.status === 'running'))) {
+      st.rec.queue.shift();
+      if (st.rt.silentWakeNudges) {
+        const left = Math.max(0, st.rt.silentWakeNudges - 1);
+        st.rt.silentWakeNudges = left || undefined;
+      }
+      this.markDirty(st);
+      return this.kickQueue(st);
+    }
     // Onto the live CLI: first a look at the folder's Claude Code settings,
     // on the trust worker, with no turn open meanwhile. It comes back here.
     let live: LiveLook | undefined;
@@ -7155,6 +7285,16 @@ export class Runner {
     this.checkInboxEmpty();
   }
 
+  getCardState(rec: ThreadRecord) {
+    const card = rec.needs?.seq === rec.lastTurnCompletedSeq ? rec.needs : undefined;
+    const asks = card?.asks;
+    const active = card && asks && this.coordinators?.activeAsks(rec.id, asks, card.seq);
+    // Every ask settled elsewhere (a coordinator's task board, a rule
+    // approved or dismissed in Librarian): nothing is left on it for him.
+    const cleared = Boolean(asks?.length && (active?.length === 0 || (!this.coordinators?.forThread(rec.id) && asks.every((_, i) => card!.resolved?.includes(i)))));
+    return { card, asks, active, cleared };
+  }
+
   summary(st: ThreadState, opts?: { loadPatches?: boolean }): ThreadSummary {
     const { rec, rt } = st;
     const running = rec.status === 'running' || rec.status === 'starting';
@@ -7163,13 +7303,8 @@ export class Runner {
     // phone push until they're done and the agent has had its say on them.
     // Asks the agent said wait for its shell jobs count them too.
     const afterJobs = this.asksHeld(st);
-    const card = rec.needs?.seq === rec.lastTurnCompletedSeq ? rec.needs : undefined;
+    const { card, asks, active, cleared } = this.getCardState(rec);
     const unfinished = running || this.awaitingShells(st, Boolean(card)) || (this.coordinators?.forThread(rec.id) ? afterJobs : agentsStillWorking(background, afterJobs));
-    const asks = card?.asks;
-    const active = card && asks && this.coordinators?.activeAsks(rec.id, asks, card.seq);
-    // Every ask settled elsewhere (a coordinator's task board, a rule
-    // approved or dismissed in Librarian): nothing is left on it for him.
-    const cleared = Boolean(asks?.length && (active?.length === 0 || (!this.coordinators?.forThread(rec.id) && asks.every((_, i) => card!.resolved?.includes(i)))));
     const pendingReviews = rec.reviews?.filter((review) => review.status === 'pending' && this.coordinators?.reviewAskVisible(rec.id, review.id) !== false);
     // A coordinator can do background work while the same decision is open.
     // Keep that attention signal steady instead of retracting and pushing it again.
@@ -7600,7 +7735,7 @@ export class Runner {
   }
 
   // Delivers an Opus-approved cross-thread relay strictly by the receiver's
-  // live status (cross-thread.ts, crossThreadSharing experiment):
+  // live status (cross-thread.ts):
   // - running (steerable, Full ceiling): steers mid-turn
   // - inbox + settled_elsewhere (idle, Full ceiling): sends a check message so
   //   stale duplicates can auto-archive
@@ -7799,7 +7934,7 @@ export class Runner {
   }
 
   // Related recent threads prepended once to a fresh thread's first message
-  // (cross-thread.ts, crossThreadSharing experiment). Runs locally in O(N)
+  // (cross-thread.ts). Runs locally in O(N)
   // with zero LLM calls and preserves prompt-cache identity on the system prompt.
   takeTurnStartSiblings(st: ThreadState, messageText: string): { text: string; ceiling: PermissionMode } | undefined {
     const { rec } = st;

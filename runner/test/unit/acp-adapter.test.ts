@@ -5688,25 +5688,40 @@ test('agy usage runs as a group of its own, ended whole at its deadline even whe
   const registry = new ProcessRegistry(path.join(root, 'run'), nullLogger);
   const kidFile = path.join(root, 'kid');
   const script = path.join(root, 'agy');
-  // Ignores SIGTERM, and leaves a grandchild holding its output open.
-  fs.writeFileSync(script, `#!/bin/sh\ntrap '' TERM\nsleep 30 &\necho $! > ${JSON.stringify(kidFile)}\nwait\n`, { mode: 0o755 });
+  // Ignores SIGTERM, and leaves a grandchild holding its output open. The
+  // grandchild's sleep is far past any wait here, so settling well before it
+  // can only be the deadline's doing.
+  fs.writeFileSync(script, `#!/bin/sh\ntrap '' TERM\nsleep 3600 &\necho $! > ${JSON.stringify(kidFile)}\nwait\n`, { mode: 0o755 });
   const started = Date.now();
-  const r = await runUsageCli(script, ['usage', '--json'], { cwd: root, env: process.env, registry, deadlineMs: 300, graceMs: 300 });
+  // The deadline leaves the script time to start its grandchild and say so:
+  // at 300 ms a fork at load ~386 ended it before then, and its file never
+  // came. Waits after it are long for the same reason; each ends as soon as
+  // what it waits for is true.
+  const r = await runUsageCli(script, ['usage', '--json'], { cwd: root, env: process.env, registry, deadlineMs: 5_000, graceMs: 300 });
   assert.ok(r.err, 'gave up on it');
-  assert.ok(Date.now() - started < 5_000, 'settled soon after its deadline');
+  assert.ok(Date.now() - started < 5_000 + 60_000, 'settled soon after its deadline, not when its grandchild ends');
+  assert.ok(fs.existsSync(kidFile), 'the script started its grandchild before its deadline');
   const kid = Number(fs.readFileSync(kidFile, 'utf8'));
-  await until(() => {
+  try {
+    await until(() => {
+      try {
+        process.kill(kid, 0);
+        return false;
+      } catch {
+        return true;
+      }
+    }, 60_000);
+    // Its entry goes once its group has emptied: on a loaded CI box the group
+    // can outlive the SIGKILL by a moment (a child not yet reaped), and the
+    // entry then goes a grace period later (run 48719275481).
+    await until(() => registry.pids().length === 0, 60_000);
+  } finally {
     try {
-      process.kill(kid, 0);
-      return false;
+      process.kill(kid, 'SIGKILL');
     } catch {
-      return true;
+      // Gone, as it should be.
     }
-  });
-  // Its entry goes once its group has emptied: on a loaded CI box the group
-  // can outlive the SIGKILL by a moment (a child not yet reaped), and the
-  // entry then goes a grace period later (run 48719275481).
-  await until(() => registry.pids().length === 0);
+  }
 });
 
 test('agy usage that ends leaving a helper in its group with its output closed has the helper ended too', async () => {

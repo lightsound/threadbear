@@ -178,6 +178,7 @@ mod watch_tower;
 mod web_panels;
 mod web_runtime;
 mod window_menu;
+mod zoom_picture;
 
 use app::Threadbear;
 use gpui_kit::*;

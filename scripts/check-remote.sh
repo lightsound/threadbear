@@ -220,14 +220,33 @@ if [ "${1:-}" = "--on-host" ]; then
     rm -rf "$src/$dir/.build"
     ln -s "$base/build/$name" "$src/$dir/.build"
   done
-  # Cargo for the desktop app's Rust (desktop/): the one desktop/scripts/remote.sh
-  # installed under gpui/ if there is one, else rustup's. Its target folder is
+  # On Tinker Desk gpui/ is a removable volume. Even cargo --version
+  # there can block on macOS asking for access while the screen is locked.
+  # Prefer the Mac's own rustup when it already has this checkout's pin.
+  mac_rustup="${RUSTUP_HOME:-$HOME/.rustup}"
+  case "$mac_rustup" in "$base/gpui"/*) mac_rustup="$HOME/.rustup" ;; esac
+  has_pinned_mac_cargo() {
+    local pin version
+    [ "$(uname -s)" = Darwin ] && [ -x "$HOME/.cargo/bin/cargo" ] || return 1
+    [ -d "$src/desktop" ] && [ -f "$src/rust-toolchain.toml" ] || return 1
+    pin="$(sed -n 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"\([0-9][0-9.]*\)".*/\1/p' "$src/rust-toolchain.toml")"
+    [ -n "$pin" ] || return 1
+    version="$(cd "$src/desktop" && CARGO_HOME="$HOME/.cargo" RUSTUP_HOME="$mac_rustup" RUSTUP_AUTO_INSTALL=0 \
+      THREADBEAR_LIMIT_STEP_SAMPLE=off "$NODE" "$src/scripts/limit-step.mjs" --silence 15 --total 15 -- \
+      "$HOME/.cargo/bin/cargo" --version 2>/dev/null)" || return 1
+    [[ "$version" = "cargo $pin" || "$version" = "cargo $pin "* ]]
+  }
+  # Else use the Cargo desktop/scripts/remote.sh installed under gpui/
+  # if there is one, then rustup's. The target folder is
   # kept between runs too, one for every checkout: this host's lock means only
   # one run uses it at a time, and the copy is always at src/ with the Mac's
   # file times (rsync -a), so cargo rebuilds only the crates whose files
   # changed. It's dropped when the disk runs short, as a GPUI build fills
   # several GiB and the cloud box runs a runner of its own (THREADBEAR-1R).
-  if [ -x "$base/gpui/cargo/bin/cargo" ]; then
+  if has_pinned_mac_cargo; then
+    export CARGO_HOME="$HOME/.cargo" RUSTUP_HOME="$mac_rustup"
+    PATH="$CARGO_HOME/bin:$PATH"
+  elif [ -x "$base/gpui/cargo/bin/cargo" ]; then
     export CARGO_HOME="$base/gpui/cargo" RUSTUP_HOME="$base/gpui/rustup"
     PATH="$CARGO_HOME/bin:$PATH"
   elif [ -x "$HOME/.cargo/bin/cargo" ]; then

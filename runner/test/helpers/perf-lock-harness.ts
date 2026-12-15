@@ -31,8 +31,8 @@ export async function until(check: () => boolean, message: string | (() => strin
   }
   if (!check()) assert.fail(typeof message === 'function' ? message() : message);
 }
-// A pid file can exist empty between a shell's open(O_CREAT) and write();
-// Number('') is 0, and process.kill(0, ...) signals our own process group.
+// A pid file can exist empty between open(O_CREAT) and write(); Number('') is 0,
+// and process.kill(0, ...) would signal our own process group.
 export function readPid(file: string): number {
   try {
     const pid = Number(fs.readFileSync(file, 'utf8').trim());
@@ -41,9 +41,8 @@ export function readPid(file: string): number {
     return 0;
   }
 }
-// After cleanup stops a process, init/launchd may not have reaped its zombie
-// yet under load (where process.kill(pid, 0) still succeeds), or the pid may
-// already have been reused when firstBorn is given.
+// Under load, init/launchd may not have reaped a stopped child's zombie yet
+// (so process.kill(pid, 0) still succeeds), or the pid may have been reused.
 export function assertStopped(pid: number, firstBorn?: string, message = `process ${pid} survived unlock`) {
   assert.ok(pid > 1, `invalid pid ${pid}`);
   const state = spawnSync('/bin/ps', ['-p', String(pid), '-o', 'stat='], { encoding: 'utf8' }).stdout.trim();

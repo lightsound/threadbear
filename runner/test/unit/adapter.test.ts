@@ -1595,3 +1595,79 @@ test('fullNow says Full only once the CLI took it with the sandbox off', async (
   state.close!();
   await session.end();
 });
+
+test('Claude plan usage uses the matching regular sign-in without sending a turn, even for a year token', async () => {
+  const dir = tmpDir();
+  const { fn, state } = fakeQuery();
+  const account = { id: 'claude-1', provider: 'claude' as const, configDir: dir, title: 'One', email: 'one@example.org', yearToken: {} };
+  const reset = '2026-12-20T04:00:00.000Z';
+  let email = 'One@example.org';
+  let closed = 0;
+  let reply: unknown = { subscription_type: 'max', rate_limits_available: true, rate_limits: {
+    seven_day: { utilization: 63, resets_at: reset },
+    limits: [
+      { kind: 'weekly_all', percent: 63, percent_precise: 62.4, resets_at: reset },
+      { kind: 'weekly_scoped', percent: 100, scope: { model: { display_name: 'Fable' } } },
+    ],
+    model_scoped: [{ display_name: 'Fable', utilization: 100 }],
+  } };
+  const adapter = new ClaudeAdapter({
+    claudePath: '/nonexistent', log: nullLogger, registry: new ProcessRegistry(dir, nullLogger),
+    queryFn: (...args) => {
+      const q = fn(...args);
+      return { ...q, accountInfo: async () => ({ email }),
+        usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: async (opts: unknown) => {
+          assert.deepEqual(opts, { skipBehaviors: true });
+          return reply;
+        },
+        close: () => { closed++; q.close(); },
+      };
+    },
+  });
+  const reading = await adapter.readLimits(account);
+  assert.deepEqual(reading?.windows, [
+    { kind: 'weekly', title: 'Weekly', remainingPercent: 37.6, resetsAt: reset },
+    { kind: 'weekly_model', title: 'Weekly Fable', remainingPercent: 0 },
+  ]);
+  assert.equal(reading?.blocked, false);
+  assert.deepEqual(reading?.aside, ['Weekly Fable']);
+  assert.equal(reading?.plan, 'Max');
+  assert.equal(state.options.env.CLAUDE_CONFIG_DIR, dir);
+  assert.equal(state.options.env.CLAUDE_CODE_OAUTH_TOKEN, undefined);
+  assert.deepEqual(state.options.settingSources, []);
+  assert.deepEqual(state.options.tools, []);
+  assert.equal(state.options.strictMcpConfig, true);
+  assert.equal(state.options.persistSession, false);
+  assert.equal(state.options.abortController.signal.aborted, true);
+  email = 'someone-else@example.org';
+  assert.equal(await adapter.readLimits(account), null);
+  email = account.email;
+  reply = { rate_limits_available: true, rate_limits: { five_hour: { utilization: 100 }, seven_day_sonnet: { utilization: 7.5 }, extra_usage: { is_enabled: true, utilization: 20 } } };
+  const extra = await adapter.readLimits(account);
+  assert.equal(extra?.blocked, false);
+  assert.equal(extra?.windows[1]?.remainingPercent, 92.5);
+  reply = { rate_limits_available: true, rate_limits: { seven_day: { utilization: 100 }, extra_usage: { is_enabled: true, monthly_limit: 50, used_credits: 50 } } };
+  assert.equal((await adapter.readLimits(account))?.blocked, true);
+  for (reply of [null, { rate_limits_available: false }, { rate_limits_available: true, rate_limits: { seven_day: { utilization: null }, model_scoped: [null] } }]) {
+    assert.equal(await adapter.readLimits(account), null);
+  }
+  assert.equal(closed, 7);
+  assert.deepEqual(state.sent, []);
+});
+
+test('an older CLI or a stalled Claude usage read leaves the existing bars alone and closes the CLI', async () => {
+  const dir = tmpDir();
+  const { fn, state } = fakeQuery();
+  const account = { id: 'claude-1', provider: 'claude' as const, configDir: dir, title: 'One' };
+  const adapter = new ClaudeAdapter({ claudePath: '/nonexistent', log: nullLogger, registry: new ProcessRegistry(dir, nullLogger), queryFn: fn });
+  assert.equal(await adapter.readLimits(account), null);
+  assert.equal(state.options.abortController.signal.aborted, true);
+  const abort = new AbortController();
+  const stuck = new ClaudeAdapter({ claudePath: '/nonexistent', log: nullLogger, registry: new ProcessRegistry(dir, nullLogger),
+    queryFn: (...args) => ({ ...fn(...args), accountInfo: async () => ({}), usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: () => new Promise(() => {}) }),
+  });
+  const pending = stuck.readLimits(account, abort.signal);
+  abort.abort();
+  assert.equal(await pending, null);
+  assert.equal(state.options.abortController.signal.aborted, true);
+});

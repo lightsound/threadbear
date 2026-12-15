@@ -3116,3 +3116,24 @@ test('markSeen on an already-seen thread is a no-op and does not emit thread.upd
 });
 
 
+
+test('opening the picker refreshes Codex in the background and shares recent reads', async () => {
+  const h = makeHarness(undefined, {}, { accounts: new FakeAccounts(withCodex()) });
+  let reads = 0;
+  h.adapter.models = () => { throw new Error('unexpected Claude probe'); };
+  h.codex.models = async () => { reads++; return [{ id: 'new', title: 'New', model: 'new' }]; };
+  h.runner.refreshPickerModels();
+  h.runner.refreshPickerModels();
+  await tick();
+  await tick();
+  assert.equal(reads, 1);
+  assert.equal(h.runner.hello().accounts.find((a) => a.provider === 'codex')?.models?.[0].id, 'new');
+  h.clock.advance(MIN - 1);
+  h.runner.refreshPickerModels();
+  await tick();
+  assert.equal(reads, 1);
+  h.clock.advance(1);
+  h.runner.refreshPickerModels();
+  await tick();
+  assert.equal(reads, 2);
+});

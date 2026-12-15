@@ -59,6 +59,7 @@ export type View = {
 export type Play = {
   /** Supply the coordinator summary hint; its service lifecycle has tests of its own. */
   coordinate(projectId: string): void;
+  compactWhileIdle(): void;
   /** Reading a coordinator settles unread, while its open questions remain. */
   read(): void;
   /** The agent writes text. */
@@ -235,6 +236,10 @@ export async function playInto(post: Post, runner: { key: string; runnerId: stri
           const summary = summarize(st);
           return summary.id === thread.id ? { ...summary, coordinatorProjectId: projectId } : summary;
         };
+      },
+      compactWhileIdle: () => {
+        h.runner.send(thread.id, '/compact Keep the project charter.', [], { origin: 'runner', wakeReason: 'Coordinator update', queue: true });
+        h.adapter.last.result('completed');
       },
       read: () => { h.runner.markSeen(thread.id, h.runner.get(thread.id).lastSeq); },
       proposeRule: (line) => {

@@ -1245,6 +1245,9 @@ export class RpcServer {
       // The Usage panel's Find work for it; never a thread's (rpc-gate).
       case 'accounts.findWork':
         return r.findWork(reqString(p, 'accountId'));
+      case 'accounts.refreshModels':
+        r.refreshPickerModels();
+        return {};
       // The app's, after its Sign in… (never a thread's: the gate refuses it).
       case 'accounts.recheck':
         return r.recheckAccounts(optString(p, 'accountId'));

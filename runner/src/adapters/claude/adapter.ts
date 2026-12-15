@@ -11,13 +11,13 @@ import type { HookInput, McpServerConfig, ModelInfo, Options, PermissionResult, 
 import type { Account, ContextUsage, EffortLevel, ModelChoice, PermissionMode, Question, QueuedAnswers, QueuedCall } from '../../protocol.ts';
 import { isEffortLevel } from '../../protocol.ts';
 import fs from 'node:fs';
-import type { AgentAdapter, AgentSession, RewindRequest, RewindResult, SessionSink, StartSessionOptions, UserInput } from '../types.ts';
+import type { AdapterOutput, AgentAdapter, AgentSession, RewindRequest, RewindResult, SessionSink, StartSessionOptions, UserInput } from '../types.ts';
 import { MODEL_LIST_TIMEOUT_MS, RewindRefusedError } from '../types.ts';
 import type { SlashCommand } from '../../slash-commands.ts';
 import { frontmatter } from '../../claude-trust.ts';
 import { cutPointBefore, sessionTranscriptPath } from '../../transcripts.ts';
 import type { Logger } from '../../log.ts';
-import { ClaudeNormalizer, fileContext } from './normalize.ts';
+import { ClaudeNormalizer, fileContext, parseClaudeUsage } from './normalize.ts';
 import { groupSpawner, type ProcessRegistry } from '../../proc.ts';
 import { prepareImageForModel } from '../../media.ts';
 import { placePictures } from '../../pictures.ts';
@@ -52,17 +52,23 @@ const INHERITED_SESSION_VARS = [
 ];
 
 export function cliEnv(account: Account, base: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): Record<string, string | undefined> {
-  const env: Record<string, string | undefined> = { ...base };
-  for (const k of INHERITED_SESSION_VARS) delete env[k];
-  if (account.id === 'claude-main') delete env.CLAUDE_CONFIG_DIR;
-  else env.CLAUDE_CONFIG_DIR = account.configDir;
-  // A login's own year-long token (year-token.ts), or none: never one from
-  // the runner's environment, which would run this login as another.
-  delete env.CLAUDE_CODE_OAUTH_TOKEN;
+  const env = signInEnv(account, base, platform);
   if (account.provider === 'claude') {
     const token = readYearToken(account.configDir);
     if (token) env.CLAUDE_CODE_OAUTH_TOKEN = token.token;
   }
+  return env;
+}
+
+// For plan usage the CLI needs the folder's regular sign-in. A setup
+// token only runs models, even when the same folder has both.
+function signInEnv(account: Account, base = process.env, platform = process.platform): NodeJS.ProcessEnv {
+  const env: Record<string, string | undefined> = { ...base };
+  for (const k of INHERITED_SESSION_VARS) delete env[k];
+  if (account.id === 'claude-main') delete env.CLAUDE_CONFIG_DIR;
+  else env.CLAUDE_CONFIG_DIR = account.configDir;
+  // Never inherit another login's token from the runner.
+  delete env.CLAUDE_CODE_OAUTH_TOKEN;
   env.CLAUDE_AGENT_SDK_CLIENT_APP = `threadbear-runner/${RUNNER_VERSION}`;
   // On Windows, Claude Code gives the model a PowerShell tool beside Bash.
   // The runner's guards (the secrets guard, approvals, what a limited
@@ -185,29 +191,53 @@ export class ClaudeAdapter implements AgentAdapter {
   // with no prompt is enough: it answers initialize without a turn (under
   // a second, no tokens), and is closed straight after.
   async models(account: Account, signal = AbortSignal.timeout(MODEL_LIST_TIMEOUT_MS)): Promise<ModelChoice[]> {
+    return this.readWithoutTurn(account, 'models', signal, async (q) => modelChoices((await q.initializationResult()).models ?? []));
+  }
+
+  readonly limitsPollMs = 10 * 60_000;
+
+  async readLimits(account: Account, signal = AbortSignal.timeout(30_000)): Promise<Extract<AdapterOutput, { kind: 'limits' }> | null> {
+    if (account.yearToken && !account.email) return null;
+    try {
+      return await this.readWithoutTurn(account, 'limits', signal, async (q) => {
+        const email = (await q.accountInfo()).email?.trim();
+        // A year token takes precedence for turns. Its folder can still
+        // have a regular sign-in belonging to someone else.
+        if (account.yearToken && (!email || email.toLowerCase() !== account.email?.toLowerCase())) return null;
+        const usage = await q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true });
+        return parseClaudeUsage(usage, email);
+      });
+    } catch {
+      // Older CLIs lack this control. A failed probe says nothing about
+      // whether the login can still run turns (especially a year token).
+      this.deps.log.debug('Claude plan usage unavailable', { accountId: account.id });
+      return null;
+    }
+  }
+
+  private async readWithoutTurn<T>(account: Account, purpose: 'models' | 'limits', signal: AbortSignal, read: (q: Query) => Promise<T>): Promise<T> {
     signal.throwIfAborted();
     const { deps } = this;
-    const never = { async *[Symbol.asyncIterator]() { await new Promise<never>(() => {}); } } as AsyncIterable<SDKUserMessage>;
+    const prompt = new InputQueue();
     const abort = new AbortController();
     const options: Options = {
-      cwd: os.homedir(),
+      ...(purpose === 'limits'
+        ? { cwd: os.tmpdir(), env: signInEnv(account), settingSources: [], strictMcpConfig: true, persistSession: false }
+        : { cwd: os.homedir(), env: cliEnv(account), settingSources: ['user', 'project', 'local'] }),
       pathToClaudeCodeExecutable: deps.claudePath,
-      env: cliEnv(account),
-      settingSources: ['user', 'project', 'local'],
       tools: [],
       abortController: abort,
-      spawnClaudeCodeProcess: groupSpawner(deps.registry, deps.log, () => {}, `models:${account.id}`),
+      spawnClaudeCodeProcess: groupSpawner(deps.registry, deps.log, () => {}, `${purpose}:${account.id}`),
     };
-    const queryFn = deps.queryFn ?? sdkQuery;
-    const q = queryFn({ prompt: never, options });
+    const q = (deps.queryFn ?? sdkQuery)({ prompt, options });
     const cancelled = Promise.withResolvers<never>();
     const onAbort = () => cancelled.reject(signal.reason);
     signal.addEventListener('abort', onAbort, { once: true });
     try {
-      const init = await Promise.race([q.initializationResult(), cancelled.promise]);
-      return modelChoices(init.models ?? []);
+      return await Promise.race([read(q), cancelled.promise]);
     } finally {
       signal.removeEventListener('abort', onAbort);
+      prompt.end();
       try {
         q.close();
       } catch {
@@ -1862,9 +1892,9 @@ function normaliseQuestions(raw: unknown): Question[] {
   });
 }
 
-// Codex's 'ultra' has no Claude equivalent. The runner drops it from Claude
-// threads with a note before it gets here; this keeps the SDK from seeing it
-// if one slips through.
-function claudeEffort(effort: EffortLevel | undefined): Exclude<EffortLevel, 'ultra'> | undefined {
-  return effort === 'ultra' ? undefined : effort;
+// Codex's 'ultra' and 'persistent' have no Claude equivalent. The runner
+// drops them from Claude threads with a note before they get here; this keeps
+// the SDK from seeing one if it slips through.
+function claudeEffort(effort: EffortLevel | undefined): Exclude<EffortLevel, 'ultra' | 'persistent'> | undefined {
+  return effort === 'ultra' || effort === 'persistent' ? undefined : effort;
 }

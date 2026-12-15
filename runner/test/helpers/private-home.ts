@@ -98,11 +98,17 @@ function linksIntoAccounts(dir: string): boolean {
     try { return forbidden(path.resolve(dir, fs.readlinkSync(path.join(dir, entry.name)))); } catch { return false; }
   });
 }
+// check-remote.sh puts its Cargo cache on PATH for desktop builds. On
+// Tinker Desk, reading that folder can block on macOS asking for access to
+// removable storage. Drop that entry before resolving or reading it.
+const hostCargoBins = process.env.THREADBEAR_CHECK_SHARED_TARGET === '1'
+  ? new Set([...homes].map((home) => path.resolve(home, '.cache/threadbear-check/gpui/cargo/bin'))) : undefined;
 // A thread inherits the installed release's bin directory. Probing every
 // PATH entry must not probe that release or accidentally invoke its tb.
 process.env.PATH = (process.env.PATH ?? '').split(path.delimiter).filter((p) => {
   if (!p) return true;
   const resolved = path.resolve(p);
+  if (hostCargoBins?.has(resolved)) return false;
   const dir = canonicalPath(resolved);
   return !forbidden(resolved) && !forbidden(dir) && !linksIntoAccounts(dir);
 }).join(path.delimiter);

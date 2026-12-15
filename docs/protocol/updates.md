@@ -824,6 +824,19 @@ is Mike's as usual. Shells from an earlier turn, or left after an
 stopped `tb land` at 30 minutes, its wake came after 15 s, the handover let
 the CLI go, and the thread sat in the Inbox with no card.
 
+Likewise, if a background job wakes a thread (`wokeBy`, a completion note, or
+taking back a queued unread-shell nudge) and that wake turn finishes with no
+reply and no `end_turn` — with no other shells, sub-agents, wake grace,
+approvals, queued messages, held `afterJobs` asks, Stop, or denied approval
+card — the runner sends a fixed one-time nudge (`Its background wake ended
+without a reply`, up to 3 per thread until someone other than the runner
+writes, separate from `stoppedWorkWakes`). A queued silent-wake nudge stays
+out of Needs you, is withdrawn if Mike writes, the thread is put away, or a
+new job or card opens before dispatch, and stays in `queue` across handover
+and restart recovery rather than converting to `stoppedWork`. If the nudged
+turn also ends wordless, it does not loop: a `system.note` replaces the
+stale preview so the Inbox shows why the thread is there.
+
 ### A thread's CLI
 
 How the runner holds a thread's CLI, as one state type
@@ -943,14 +956,17 @@ dialogs, dialogsSince? }`, and `tb status` says so. What's been said is kept in
 the 5 minutes over. macOS has no way for a program to grant this itself, so
 it's a person's click in System Settings.
 
-Managed Codex archives are selected only from approved-main SHA-256 pins copied
-from OpenAI's GitHub release assets. A mutable npm version lookup never establishes
-trust for new bytes. Both wrapper and native archives must match before extraction;
-no lifecycle scripts run, and version/schema probes use an isolated home and minimal
-environment. A missing pin or failed digest leaves the prior version active.
+The runner checks npm for stable Codex releases every five minutes. For versions
+without built-in SHA-256 pins it verifies npm's Sigstore provenance for the launcher
+and native package against the bundled Sigstore root. Each must name OpenAI's
+Codex release workflow at the exact version tag and the right package. Both
+GitHub archives must match the signed SHA-512 digests before extraction. The
+runner saves the signed bundles for offline verification on restart. No npm
+lifecycle scripts run. Version and protocol checks run in an isolated home.
+A failed check leaves the prior version active.
 
 Existing unverified current copies are not executed or reported unchanged. They
 are reinstalled through the authenticated path before new managed sessions start.
 Each install keeps its pinned archives (`archives/<target>.tgz`). Before cached
-activation or schema probing, the archives are checked against the pins and every
+activation or schema probing, the archives are checked against the verified digests and every
 installed file against its archive's contents. There is no local signing key.

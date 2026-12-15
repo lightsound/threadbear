@@ -62,7 +62,10 @@ it came up in and how many times you opened it. None of that is uploaded: the
 path, the threads and the count stay on this Mac. To show each page's link the
 owner runner reads the list of your web copies from your own deployment
 (`sync:artifactsList`: link, title, visibility, size and the hash of the path)
-when it starts and when the list is refreshed.
+when it starts and when the list is refreshed. If the local file is missing,
+opening the page asks the runner for that page alone (`sync:artifactPreview`).
+The viewer keeps the HTML in memory and runs it as a single file without
+network access.
 
 ## What setup and install add
 
@@ -306,6 +309,8 @@ output cannot renew image work. Rejected oversized output imports no images.
   lately refused on and when (ids, times and, for Codex, `auth.json`'s
   modification time only, never its contents), so pools still skip them after a
   restart,
+  `usage.json`, local usage readings and shared Claude spend-limit retry
+  times by login, so an update can resume waits before the next sync,
   `shared-pools.json`, the last pools your Convex backend had, which every
   runner shares, so one starts with them while the backend can't be reached,
   `profiles/`, the last ten CPU profiles of the runner, made only when
@@ -1133,8 +1138,8 @@ output cannot renew image work. Rejected oversized output imports no images.
   default mode) that asks before rebuilding them; never again after that.
   What it did and what you dismissed are in `runner/swift-changes.json` in
   the data folder. In Mike's own copy it finds nothing.
-- **CLI updates** (`runner/src/updates/`): every hour it checks for new
-  Claude Code and Codex versions and installs them. Claude Code is the one
+- **CLI updates** (`runner/src/updates/`): it checks Claude Code hourly and its own
+  Codex every five minutes. Both install automatically by default. Claude Code is the one
   at `~/.local/bin/claude`, else the first `claude` on the runner's PATH
   (an npm or Homebrew install), unless `claudePath` in `runner.json` names
   another; its own `claude update` updates it. If you don't point it
@@ -1160,7 +1165,7 @@ output cannot renew image work. Rejected oversized output imports no images.
   data folder's `project-notes/` (the last 5 for each project). An answer
   that isn't the notes in their three sections is dropped, and the notes
   stay as they were.
-  With the `crossThreadSharing` experiment on, each librarian look also
+  Each librarian look also
   checks status-stratified recent sibling threads on Haiku (with an Opus
   second opinion on any proposed relay) to steer running threads, settle
   stale inbox duplicates, or queue quiet notes for the next turn without
@@ -1448,8 +1453,9 @@ output cannot renew image work. Rejected oversized output imports no images.
 | github.com/mikecann/threadbear releases | Mike | Only with the `runnerScreens` experiment on and a Mac's Screen switched on (`runner/src/screen.ts`): that Mac downloads the pinned Voxl tarball (`voxl/<version>` release, which GitHub redirects to its own file storage) once per Voxl version, and checks its SHA-256 before using it |
 | index.crates.io | crates.io (Rust's package registry) | With the daily CEF check above, the installed Mac runner reads `/3/c/cef`, the list of published releases of cef-rs (CEF's Rust bindings), so the warning can say whether a newer CEF can be moved to yet. It sends nothing else and keeps only the newest version in `<home>/runner/web-runtime-check.json`. |
 | cef-builds.spotifycdn.com | Spotify (CEF's official builds) | The installed Mac runner, only while a web runtime is installed, reads `/index.json` once a day, a minute after starting if due, to warn when this release's CEF pin is over 14 days behind stable (or checks fail for 3 days). Dev runners/tests do not poll; `THREADBEAR_CLI_UPDATES=off` disables it too. It sends no user content and stores the check in `<home>/runner/web-runtime-check.json`. From the GPUI app, only when you press Install web runtime: one download of the pinned build (141 MB), which nothing is sent with. Threadbear will publish its own signed copy later. Chromium itself then goes online only for the pages the GPUI app's web panels show; its own background requests are off (`--disable-background-networking`), and an agent's html and diagrams reach nothing (`desktop/web/src/mac/sealed.rs`). |
-| downloads.claude.ai, registry.npmjs.org, github.com/openai/codex | Anthropic, npm, OpenAI | CLI version checks and installs (Codex's archives come from its GitHub releases, checked against pins in the runner first); `npm ci` |
+| downloads.claude.ai, registry.npmjs.org, github.com/openai/codex | Anthropic, npm, OpenAI | CLI version checks and installs (Codex's archives come from its GitHub releases, verified against signed npm provenance or built-in pins); `npm ci` |
 | Anthropic, OpenAI | yours | Your threads, through the official CLIs on your own logins, and small jobs' text (titles, summaries, the librarian and fuzzy Wake when…) on whichever pool and provider order you pick in Settings > Models (Claude first, then Codex by default, using isolated `codex exec` with tools disabled). An approval card in a thread on Auto, with the thread's first and latest messages, goes to Opus through the same CLI so it can decide in your place. With Settings > Notifications > Quiet inbox (`"quietInbox": true`, off by default) on, when one of your own threads finishes with nothing for you, your last message to it and the agent's reply go to Opus (or Codex when the pool's Claude logins are out of room) through the same CLI to guess whether you needed to see it (not for a thread in a private folder). Unless you turn off Settings > Code review (`"labReview": false`), a thread's code change, with your message and the agent's reply, goes to your other provider's CLI as a review thread, as if you'd started one (or a fresh session of the same provider, with no other login). After a turn fails because the API couldn't be reached (or an ACP turn stalls while offline or after laptop sleep), the runner itself opens (and straight away closes) a verified TLS connection to that provider's API on port 443 (api.anthropic.com, chatgpt.com, api2.cursor.sh, cli-chat-proxy.grok.com, cloudcode-pa.googleapis.com, or for OpenCode the selected model vendor's API host — generativelanguage.googleapis.com, api.anthropic.com, api.openai.com, api.x.ai, openrouter.ai — falling back to opencode.ai): 5 seconds after, then twice as long each time up to once a minute (resetting to 5 seconds when the Mac wakes from sleep), for at most 24 hours, until one succeeds and the thread carries on. No application data is sent over it; through a proxy (`HTTPS_PROXY`), the proxy is asked to connect to that host (`runner/src/net-probe.ts`). |
+| Anthropic | yours | To update Usage, the runner asks Claude Code for plan limits without a model turn. It checks for stale readings a minute after startup and every ten minutes, and when you open or refresh Usage. The CLI uses its regular sign-in and skips the local transcript scan. A year-long token still runs your turns. |
 | OpenCode's Zen (opencode.ai), models.dev, and whichever providers you've logged it into | theirs | Only with a thread on OpenCode: that thread's prompts and tool output, through the official CLI, and small jobs' text when a pool with OpenCode logins is picked for them in Settings (according to your provider order, or when earlier providers in the pool are out of room) |
 | Cursor (api2.cursor.sh) | theirs | Only with a thread on Cursor: the same, on your own login. Only if you've saved a Cursor user API key as `<data dir>/secrets/cursor-api-key` (or set `CURSOR_API_KEY` for the runner), every 10 minutes and soon after each Cursor turn: the key traded for an access token (`/auth/exchange_user_api_key`), then that token asks Cursor's dashboard for the share of your plan used, your plan's name and your account's email (`GetCurrentPeriodUsage`, `GetPlanInfo`, `GetMe`). Nothing else is sent, the token isn't kept, and with no key nothing goes (`runner/src/adapters/acp/cursor-usage.ts`). |
 | xAI (cli-chat-proxy.grok.com and Grok's other services) | theirs | Only with a thread on Grok: the same, on your own login, and small jobs' text when a pool with Grok logins is picked for them in Settings (according to your provider order, or when earlier providers in the pool are out of room). After a Grok turn fails because the API couldn't be reached, the runner opens (and closes) a connection to cli-chat-proxy.grok.com as it does for the others |
@@ -1642,10 +1648,13 @@ and pass trusted `mcp.json` servers into new threads. Turning a plugin off or
 removing it removes its Threadbear-managed skill symlinks and stops injecting
 its MCP servers.
 
-Managed Codex downloads use approved SHA-256 pins in the runner release for the
-OpenAI GitHub npm archives. They are hashed before extraction, without npm lifecycle
-scripts. A version absent from those pins does not install or become the update
-target. Probes run with an isolated home and minimal environment. Ask/Auto Claude
+For a new stable Codex release, Threadbear checks the launcher and platform
+package against signed provenance from the npm registry. It verifies the
+Sigstore signatures against bundled roots, checks OpenAI's GitHub release workflow
+and tag, and matches both downloads against their signed SHA-512 digests before
+extraction. Older releases with built-in SHA-256 pins keep those checks. No npm
+lifecycle scripts run. The desktop model picker asks for a fresh list from local
+Codex logins when opened, at most once a minute. Probes run with an isolated home and minimal environment. Ask/Auto Claude
 shells on macOS and Linux require an OS sandbox that cannot read or write the runner
 secrets directory. If it can't run (a Linux machine without working bubblewrap and
 socat), sessions still start but restricted shell calls are refused with the reason;
@@ -1663,8 +1672,9 @@ runner bearer. It signs fresh-nonce process-registry replies during local handov
 Ask/Auto shells also cannot write the managed CLI cache under `tools/`.
 
 Cached Codex installs keep the pinned archives they were extracted from, in
-`tools/codex/<version>/archives/`. Reuse checks each archive against the pin in the
-runner release and every file under `node_modules` against that archive's contents,
+`tools/codex/<version>/archives/`. The runner verifies the saved signed bundles
+(`provenance.json`) offline at startup. Reuse checks each archive against its
+verified digest and every file under `node_modules` against that archive's contents,
 rehashing files whose kernel identity changed. The archives are read a megabyte at a
 time on a worker thread, with the installed files, once per runner start; the start
 waits for that before its first CLI statuses without blocking the event loop, and the

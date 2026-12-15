@@ -121,7 +121,7 @@ export type LibrarianHost = {
   // A look at each thread waited on so that has said something since its
   // wait began (Runner.askAboutWaits), as the librarian starts listening.
   askAboutWaits?(): void;
-  // Cross-thread sharing (cross-thread.ts, crossThreadSharing experiment):
+  // Cross-thread sharing (cross-thread.ts):
   // live thread status, permission-ceiling check, and status-gated delivery.
   threadStatus?(threadId: string): SiblingStatus | undefined;
   mayShareThreads?(senderId: string, receiverId: string): PermissionMode | undefined;
@@ -802,7 +802,7 @@ export class Librarian {
 
   // ------------------------------------------- asks settled elsewhere
   //
-  // cross-thread.ts, crossThreadSharing experiment. Mike picks a fix in one
+  // cross-thread.ts. Mike picks a fix in one
   // thread and starts a job in another, and a third thread's card, made
   // before either, still asks him whether to start both (9 Dec 2026). A
   // look only follows a turn's end, so a pick that starts an hour's work
@@ -1103,7 +1103,7 @@ export class Librarian {
     return Boolean(source && this.askOpen(source, receiver, index));
   }
 
-  // Cross-thread sharing pass (cross-thread.ts, crossThreadSharing experiment):
+  // Cross-thread sharing pass (cross-thread.ts):
   // Haiku shortlist over status-stratified siblings -> Opus strict second opinion
   // -> status-gated delivery (steer running, settle idle duplicate, or queue a
   // quiet note for the next turn; never push into snoozed or archived threads).

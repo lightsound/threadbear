@@ -102,7 +102,7 @@ function listOf(v: unknown, kind: 'object' | 'string' | 'number'): unknown[] | u
 export function normaliseRecord(rec: Record<string, unknown>, trackChanged = true): boolean {
   const before = trackChanged ? JSON.stringify(rec) : undefined;
   if (!rec.model || (rec.explicitModel !== 'pickerId' && rec.explicitModel !== 'modelId' && rec.explicitModel !== 'unresolved')) delete rec.explicitModel;
-  if (rec.modelFallback !== true || !rec.poolId) delete rec.modelFallback;
+  if (typeof rec.modelFallback !== 'boolean' || !rec.poolId) delete rec.modelFallback;
   for (const k of OBJECTS) if (rec[k] !== undefined && !isObject(rec[k])) delete rec[k];
   for (const [k, kind] of [...OBJECT_LISTS.map((k) => [k, 'object'] as const), ...STRING_LISTS.map((k) => [k, 'string'] as const), ...NUMBER_LISTS.map((k) => [k, 'number'] as const)]) {
     if (rec[k] === undefined) continue;
@@ -241,8 +241,9 @@ export type ThreadRecord = {
   // The requested model survived validation. Defaults and older records
   // that didn't save its origin keep the usual pool spillover.
   explicitModel?: 'pickerId' | 'modelId' | 'unresolved';
-  // The schedule accepts other models in its pool, including after a switch.
-  modelFallback?: true;
+  // Schedule opt-in (true: defer first prompt if pool is dry) or opt-out
+  // (false: wait for the exact model instead of falling back within the pool).
+  modelFallback?: boolean;
   // The most access it may have when its first message reaches its agent:
   // what the thread or schedule that started it had (new-threads.ts,
   // startCeiling). The name is from when only a schedule's had one.
@@ -511,11 +512,11 @@ export type ThreadRecord = {
   // completes, and `seq` so an edit back past that message tells it again.
   presses?: PressNote[];
   // Related recent threads handed to a fresh thread with its first message
-  // (cross-thread.ts, crossThreadSharing experiment). `inFlight` until that
+  // (cross-thread.ts). `inFlight` until that
   // turn completes; `text`/`ceiling` kept only while inFlight for session retry.
   siblingsTold?: { seq: number; inFlight?: true; text?: string; ceiling?: PermissionMode };
   // Passive cross-thread updates queued by the librarian for this thread's
-  // next message (cross-thread.ts, crossThreadSharing experiment).
+  // next message (cross-thread.ts).
   siblingNotes?: SiblingNote[];
   // Highest event seq of a direct user message from Mike, for anti-ping-pong
   // checks in cross-thread relays (cross-thread.ts).

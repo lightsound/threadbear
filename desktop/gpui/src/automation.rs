@@ -1496,6 +1496,60 @@ fn step(
             window.refresh();
             Ok(json!("pointer-move ok"))
         }
+        // A trackpad pinch at a point, in `steps` steps of `delta` each
+        // (0.1 is 10% closer): the pictures that zoom (zoom_picture.rs).
+        "pinch-at" => {
+            let (Some(x), Some(y)) = (cmd["x"].as_f64(), cmd["y"].as_f64()) else {
+                return Err("needs x and y".into());
+            };
+            let delta = cmd["delta"].as_f64().unwrap_or(0.1) as f32;
+            let at = point(px(x as f32), px(y as f32));
+            window.pointer_move(at, None, cx);
+            for _ in 0..cmd["steps"].as_u64().unwrap_or(1).clamp(1, 100) {
+                let modifiers = window.modifiers();
+                window.dispatch_event(
+                    PinchEvent {
+                        position: at,
+                        delta,
+                        modifiers,
+                        phase: TouchPhase::Moved,
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+                window.render_frame(cx);
+            }
+            Ok(json!("pinch-at ok"))
+        }
+        // A two-finger scroll at a point, `command` with ⌘ held: `dx` and
+        // `dy` in points, as a trackpad's.
+        "scroll-at" => {
+            let (Some(x), Some(y)) = (cmd["x"].as_f64(), cmd["y"].as_f64()) else {
+                return Err("needs x and y".into());
+            };
+            let at = point(px(x as f32), px(y as f32));
+            let (dx, dy) = (
+                cmd["dx"].as_f64().unwrap_or(0.) as f32,
+                cmd["dy"].as_f64().unwrap_or(0.) as f32,
+            );
+            let modifiers = Modifiers {
+                platform: cmd["command"].as_bool() == Some(true),
+                ..Modifiers::default()
+            };
+            window.pointer_move(at, None, cx);
+            window.dispatch_event(
+                ScrollEvent {
+                    position: at,
+                    delta: ScrollDelta::Pixels(point(px(dx), px(dy))),
+                    modifiers,
+                    ..ScrollEvent::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.render_frame(cx);
+            Ok(json!("scroll-at ok"))
+        }
         "expand" | "collapse" => {
             let open = text(cmd, "cmd") == "expand";
             let row = text(cmd, "row").to_string();

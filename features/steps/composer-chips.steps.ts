@@ -67,6 +67,10 @@ for (const [step, want] of [
   });
 }
 
+Given('Codex will list a new model on the next refresh', async function (this: ThreadbearWorld) {
+  await this.app.do({ cmd: 'mock', method: 'nextCodexModel', params: { id: 'gpt-6.4-sol', model: 'gpt-6.4-sol', title: 'GPT-6.4-Sol' } });
+});
+
 // The model chip clicked, as a person does, which opens its popover.
 When('I open the model picker', async function (this: ThreadbearWorld) {
   await waitUntilChipReady(this, 'model');

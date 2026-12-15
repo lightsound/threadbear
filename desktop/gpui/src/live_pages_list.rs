@@ -2,8 +2,8 @@
 // side: docs/protocol/connection.md, `artifacts.list`). Three places show it,
 // all from the one list the runner sends whole each time it changes:
 //
-// - the Live pages page, one of the activity bar's views: the pages under
-//   their projects where the threads' list is, and the page picked in the
+// - the Live pages page, one of the activity bar's views: the newest pages
+//   first where the threads' list is, and the page picked in the
 //   main panel, in the side pane's own HTML viewer (files.rs, `HOSTED_PAGE`),
 //   bar and all;
 // - a project's panel beside its threads (`shell::LIVE_PAGES`), whose rows
@@ -34,15 +34,15 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::{json, Value};
 use std::collections::HashSet;
+use std::sync::Arc;
 use threadbear_core::highlights as core;
 use threadbear_core::live_pages::{self as rules, LivePage, View};
+use threadbear_core::local_preview::Site;
 
 /// The panel's rail button, and what a script clicks it by: not the page's
 /// own name, which is the activity bar's button.
 pub(crate) const PANEL_TIP: &str = "This project's live pages";
 const SEARCH_TIP: &str = "Search pages by title";
-const OPEN_WEB_TIP: &str = "Open this page's web copy in your browser";
-const REMOVE_WEB_TIP: &str = "Take this page's web copy down, so its link stops working";
 const FORGET_TIP: &str = "Take this page off the list";
 
 /// What a row's menu does, by the page's id.
@@ -50,8 +50,35 @@ const FORGET_TIP: &str = "Take this page off the list";
 pub(crate) enum PageAction {
     OpenBeside(String),
     CopyLink(String),
+    Manage {
+        id: String,
+        url: String,
+        change: WebChange,
+    },
     Reveal(String),
     Forget(String),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum WebChange {
+    Share,
+    MakePrivate,
+    Remove,
+}
+
+fn saved_page_key(id: &str, url: &str) -> String {
+    format!("saved:{id}:{url}")
+}
+
+struct SavedPage {
+    key: String,
+    state: SavedPageState,
+}
+
+enum SavedPageState {
+    Loading { _task: Task<()> },
+    Ready { site: Arc<Site>, has_scripts: bool },
+    Failed(String),
 }
 
 /// Where a row is drawn: it says what a click does.
@@ -77,13 +104,14 @@ pub(crate) struct LivePagesState {
     /// The filter: pages opened only once are left out of the list.
     pub(crate) hide_one_offs: bool,
     search: Option<(Entity<InputState>, Subscription)>,
-    /// "forget:<id>" and "unpublish:<id>" while on their way.
+    /// "forget:<id>" and "manage:<id>" while on their way.
     busy: HashSet<String>,
     list_scroll: ScrollHandle,
     panel_scroll: ScrollHandle,
     /// The main panel's viewer, drawing `HOSTED_PAGE` from the side pane's
     /// file state.
     host: Option<Entity<FilePanelView>>,
+    saved: Option<SavedPage>,
     /// Counts `artifacts.list` asks, so an older answer never replaces a
     /// newer one.
     asked: u64,
@@ -102,6 +130,7 @@ impl LivePagesState {
             list_scroll: ScrollHandle::new(),
             panel_scroll: ScrollHandle::new(),
             host: None,
+            saved: None,
             asked: 0,
         }
     }
@@ -172,6 +201,13 @@ impl Threadbear {
     pub(crate) fn show_live_pages(&mut self, pick: Option<String>, cx: &mut Context<Self>) {
         if !self.live_pages.on {
             return;
+        }
+        // Reopening the list explicitly should pick up a new version published
+        // at the same address. Ordinary list updates leave open forms alone.
+        self.close_saved_page(cx);
+        if self.side.read(cx).hosted_page_failed(cx) {
+            self.side
+                .update(cx, |side, cx| side.show_hosted_page(None, cx));
         }
         if pick.is_some() {
             self.live_pages.picked = pick;
@@ -272,21 +308,12 @@ impl Threadbear {
 
     // ------------------------------------------------------------- actions
 
-    /// A row of the page's list, clicked: it's the page in the main panel. One
-    /// with only a web copy to show opens that in the browser too.
+    /// Selecting a row never opens a browser.
     fn pick_live_page(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(page) = self.live_pages.page(id) else {
-            return;
-        };
-        let web = match page.view() {
-            View::Web { url, .. } => Some(url),
-            View::Page { .. } | View::Gone => None,
-        };
-        self.live_pages.picked = Some(id.to_owned());
-        if let Some(url) = web {
-            crate::open_gate::open_web(&url, cx);
+        if self.live_pages.page(id).is_some() {
+            self.live_pages.picked = Some(id.to_owned());
+            cx.notify();
         }
-        cx.notify();
     }
 
     /// The page as a file tab beside the open thread, back on its thread if
@@ -306,6 +333,9 @@ impl Threadbear {
         let Some(path) = page.file().map(str::to_owned) else {
             return false;
         };
+        if page.url.is_some() && !std::path::Path::new(&path).is_file() {
+            return false;
+        }
         let Some(thread) = self.open_thread().filter(|t| !t.is_remote()).cloned() else {
             return false;
         };
@@ -327,26 +357,11 @@ impl Threadbear {
         true
     }
 
-    /// A row of a project's Live pages panel, clicked: opens its file as a
-    /// tab beside the thread, or its web copy in the browser when there is no
-    /// file, or the Live pages page when the file has gone and there's no web
-    /// copy so the user can remove it.
+    /// When there is no file to open beside the thread, use the main viewer.
     fn open_live_page_from_panel(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.open_live_page_beside(id, false, window, cx) {
-            return;
-        }
-        let Some(page) = self.live_pages.page(id) else {
-            return;
-        };
-        match page.view() {
-            View::Web { url, .. } => {
-                crate::open_gate::open_web(&url, cx);
-            }
-            View::Gone => {
-                self.unfold_threads(cx);
-                self.show_live_pages(Some(id.to_owned()), cx);
-            }
-            View::Page { .. } => {}
+        if !self.open_live_page_beside(id, false, window, cx) {
+            self.unfold_threads(cx);
+            self.show_live_pages(Some(id.to_owned()), cx);
         }
     }
 
@@ -412,27 +427,28 @@ impl Threadbear {
         .detach();
     }
 
-    /// Remove web copy, for a page with no file to open: by its id
-    /// (`artifacts.manage`'s `source`). Its button spins until the runner
-    /// answers; the row follows from the list it then sends.
-    fn remove_live_page_web_copy(&mut self, id: String, cx: &mut Context<Self>) {
-        let Some(url) = self
-            .live_pages
-            .page(&id)
-            .filter(|p| p.can_manage_by_id())
-            .and_then(|p| p.url.clone())
-        else {
-            return;
-        };
-        let key = format!("unpublish:{id}");
+    /// A menu action always names the URL that was on screen when it opened.
+    fn change_saved_page(
+        &mut self,
+        id: String,
+        url: String,
+        change: WebChange,
+        cx: &mut Context<Self>,
+    ) {
+        let key = format!("manage:{id}");
         if !self.live_pages.busy.insert(key.clone()) {
             return;
         }
-        let request = call_action(
-            self.client.clone(),
-            "artifacts.manage",
-            json!({ "source": id, "action": "unpublish", "expected": url }),
-        );
+        let mut params = json!({ "source": id, "expected": url, "action": "unpublish" });
+        if !matches!(change, WebChange::Remove) {
+            params["action"] = json!("setVisibility");
+            params["visibility"] = json!(if matches!(change, WebChange::Share) {
+                "public"
+            } else {
+                "private"
+            });
+        }
+        let request = call_action(self.client.clone(), "artifacts.manage", params);
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = request.await;
@@ -440,6 +456,11 @@ impl Threadbear {
                 this.live_pages.busy.remove(&key);
                 match result {
                     Ok(v) if v["changed"] == true => {}
+                    Ok(v) if v["available"] == false => this.show_error(
+                        "The web copy is unavailable. Check your connection and try again."
+                            .to_owned(),
+                        cx,
+                    ),
                     Ok(_) => this.show_error(
                         "The web copy changed elsewhere. Check it and try again.".to_owned(),
                         cx,
@@ -517,7 +538,7 @@ impl Threadbear {
     ) {
         match action {
             PageAction::OpenBeside(id) => {
-                self.open_live_page_beside(&id, false, window, cx);
+                self.open_live_page_from_panel(&id, window, cx);
             }
             PageAction::CopyLink(id) => {
                 if let Some(url) = self.live_pages.page(&id).and_then(|p| p.url.clone()) {
@@ -531,6 +552,7 @@ impl Threadbear {
                     crate::files::reveal(&path, crate::open_gate::Origin::ThisMac, cx);
                 }
             }
+            PageAction::Manage { id, url, change } => self.change_saved_page(id, url, change, cx),
             PageAction::Forget(id) => self.forget_live_page(id, cx),
         }
         cx.notify();
@@ -539,7 +561,7 @@ impl Threadbear {
     // ----------------------------------------------------- the page's list
 
     /// The list where the threads' is: its name and count, the search with
-    /// the filter beside it, then the pages under their projects.
+    /// the filter beside it, then the newest pages first.
     pub(crate) fn render_live_pages_list(
         &mut self,
         window: &mut Window,
@@ -549,13 +571,13 @@ impl Threadbear {
         let search = self.live_pages_search(window, cx);
         let query = self.live_pages_query(cx);
         let hide = self.live_pages.hide_one_offs;
-        let groups = rules::groups(&self.live_pages.pages, &query, hide);
+        let visible = rules::shown(&self.live_pages.pages, &query, hide);
         let picked = self
             .live_pages_page_showing()
             .then(|| {
                 rules::picked(
                     &self.live_pages.pages,
-                    &groups,
+                    &visible,
                     self.live_pages.picked.as_deref(),
                 )
             })
@@ -574,15 +596,12 @@ impl Threadbear {
         let mut rows = v_flex().px(px(OUTER_INSET)).pt(px(2.)).pb(px(32.));
         if !self.live_pages.loaded {
             rows = rows.child(note("Loading…"));
-        } else if groups.is_empty() && !self.live_pages.pages.is_empty() {
+        } else if visible.is_empty() && !self.live_pages.pages.is_empty() {
             rows = rows.child(note(rules::NO_MATCH));
         }
-        for group in &groups {
-            rows = rows.child(group_heading(&group.title, group.pages.len(), &p));
-            for page in &group.pages {
-                let lit = picked.as_deref() == Some(page.id.as_str());
-                rows = rows.child(self.render_live_page_row(page, Place::List, lit, &p, cx));
-            }
+        for page in visible {
+            let lit = picked.as_deref() == Some(page.id.as_str());
+            rows = rows.child(self.render_live_page_row(page, Place::List, lit, &p, cx));
         }
         let side = p.side;
         v_flex()
@@ -717,7 +736,7 @@ impl Threadbear {
     /// One page: who can open it, its title on one line, the quiet line
     /// under it and when it was last opened. What doesn't fit is its tooltip.
     fn render_live_page_row(
-        &mut self,
+        &self,
         page: &LivePage,
         place: Place,
         lit: bool,
@@ -735,7 +754,16 @@ impl Threadbear {
                 format!("Open {} beside the thread", page.title),
             ),
         };
-        let tip = format!("{}\n{}", page.title, page.tip(&crate::files::home_dir()));
+        let subtitle = match place {
+            Place::List => page.subtitle().map(str::to_owned),
+            Place::Panel => Some(page.status_line()),
+        };
+        let tip = format!(
+            "{}\n{}\n{}",
+            page.title,
+            page.status_line(),
+            page.tip(&crate::files::home_dir())
+        );
         let (hover, selected) = (p.hover, p.selected);
         let mark = if page.missing {
             p.faint
@@ -798,14 +826,16 @@ impl Threadbear {
                             .text_color(p.fg)
                             .child(page.title.clone()),
                     )
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(style::size::DETAIL))
-                            .line_height(px(15.))
-                            .text_color(p.secondary)
-                            .child(page.status_line()),
-                    ),
+                    .when_some(subtitle, |row, subtitle| {
+                        row.child(
+                            div()
+                                .truncate()
+                                .text_size(px(style::size::DETAIL))
+                                .line_height(px(15.))
+                                .text_color(p.secondary)
+                                .child(subtitle),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -824,14 +854,14 @@ impl Threadbear {
     /// The page picked, and what the main panel does with it.
     fn live_page_shown(&self, cx: &App) -> Option<LivePage> {
         let query = self.live_pages_query(cx);
-        let groups = rules::groups(
+        let visible = rules::shown(
             &self.live_pages.pages,
             &query,
             self.live_pages.hide_one_offs,
         );
         rules::picked(
             &self.live_pages.pages,
-            &groups,
+            &visible,
             self.live_pages.picked.as_deref(),
         )
         .cloned()
@@ -870,18 +900,37 @@ impl Threadbear {
     /// The main panel moved off the Live pages page: its viewer lets go of
     /// the file (thread_panels.rs, `main_context_maybe_changed`).
     pub(crate) fn live_pages_page_left(&mut self, cx: &mut Context<Self>) {
-        if self.live_pages_page_showing() || self.side.read(cx).hosted_page().is_none() {
+        if self.live_pages_page_showing() {
+            return;
+        }
+        self.close_saved_page(cx);
+        if self.side.read(cx).hosted_page().is_none() {
             return;
         }
         self.side
             .update(cx, |side, cx| side.show_hosted_page(None, cx));
     }
 
+    /// Prefer a readable local file. Keep the failed panel mounted while
+    /// showing its saved copy so a redraw doesn't start the failed read again.
+    fn viewer_source(&self, page: &LivePage, cx: &App) -> View {
+        if let (Some(path), Some(url)) = (page.file(), page.url.as_ref()) {
+            let side = self.side.read(cx);
+            if side.hosted_page().is_some_and(|(p, _)| p == path) && side.hosted_page_failed(cx) {
+                return View::Web {
+                    url: url.clone(),
+                    missing: true,
+                };
+            }
+        }
+        page.view()
+    }
+
     /// The main panel: the page picked, in the side pane's own viewer with
     /// its bar; or a line and its buttons for one with no file to show.
     pub(crate) fn render_live_pages_home(
         &mut self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let background = cx.theme().background;
@@ -901,6 +950,10 @@ impl Threadbear {
                 .map(|(path, live)| (path.to_owned(), live))
                 == file.as_ref().map(|(path, _, live)| (path.clone(), *live));
         self.host_live_page(file, cx);
+        let view = shown.as_ref().map(|page| self.viewer_source(page, cx));
+        if !matches!(view, Some(View::Web { .. })) {
+            self.close_saved_page(cx);
+        }
         let body: AnyElement = match (shown, view) {
             (None, _) | (_, None) => {
                 let text = if !self.live_pages.loaded {
@@ -931,8 +984,8 @@ impl Threadbear {
                     div().size_full().into_any_element()
                 }
             }
-            (Some(page), Some(View::Web { url, missing })) => {
-                self.render_live_page_web_only(&page, url, missing, cx)
+            (Some(page), Some(View::Web { url, .. })) => {
+                self.render_saved_page(&page, url, window, cx)
             }
             (Some(page), Some(View::Gone)) => self.render_live_page_gone(&page, cx),
         };
@@ -944,42 +997,206 @@ impl Threadbear {
             .into_any_element()
     }
 
-    /// A page with only its web copy to show: what it is in one line, Open
-    /// on web, and Remove web copy where the runner can do it by the id.
-    fn render_live_page_web_only(
+    fn close_saved_page(&mut self, cx: &mut Context<Self>) {
+        if let Some(saved) = self.live_pages.saved.take() {
+            crate::web_panels::close_local_pages(&saved.key, cx);
+        }
+    }
+
+    /// Dropping Loading cancels its task when another page takes the viewer.
+    fn load_saved_page(&mut self, key: String, url: String, cx: &mut Context<Self>) {
+        self.close_saved_page(cx);
+        let client = self.client.clone();
+        let expected = key.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let answer = call(client, "artifacts.preview", json!({ "url": url })).await;
+            let result = match answer {
+                Ok(mut v) => cx
+                    .background_executor()
+                    .spawn(async move {
+                        match v["html"].take() {
+                            Value::String(html) => {
+                                let has_scripts =
+                                    threadbear_core::local_preview::has_scripts(html.as_bytes());
+                                Site::from_html(html).map(|site| (Arc::new(site), has_scripts))
+                            }
+                            _ => None,
+                        }
+                    })
+                    .await
+                    .ok_or_else(|| "This page is empty or too large.".to_owned()),
+                Err(e) if e.code == -32601 => {
+                    Err("Update the runner to open this page here.".to_owned())
+                }
+                Err(e) => Err(e.message),
+            };
+            this.update(cx, |this, cx| {
+                if let Some(saved) = this.live_pages.saved.as_mut().filter(|p| p.key == expected) {
+                    saved.state = match result {
+                        Ok((site, has_scripts)) => SavedPageState::Ready { site, has_scripts },
+                        Err(message) => SavedPageState::Failed(message),
+                    };
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
+        self.live_pages.saved = Some(SavedPage {
+            key,
+            state: SavedPageState::Loading { _task: task },
+        });
+    }
+
+    fn render_saved_page(
         &mut self,
         page: &LivePage,
         url: String,
-        missing: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let line = if missing {
-            "Its file has been moved or deleted, so it opens in your browser from its web copy."
-        } else {
-            "Its file isn't on this Mac, so it opens in your browser from its web copy."
-        };
-        let open = PushButton::new("live-page-open-web", "Open on web", OPEN_WEB_TIP).render(
-            cx,
-            move |_, _, cx| {
-                crate::open_gate::open_web(&url, cx);
-            },
-        );
-        let mut buttons = h_flex().gap(px(8.)).child(open);
-        if page.can_manage_by_id() {
-            let id = page.id.clone();
-            let busy = self.live_pages.busy.contains(&format!("unpublish:{id}"));
-            buttons = buttons.child(
-                PushButton::new("live-page-remove-web", "Remove web copy", REMOVE_WEB_TIP)
-                    .busy(busy)
+        // Visibility and open counts can change the timestamp while a form is in use.
+        let key = saved_page_key(&page.id, &url);
+        if self
+            .live_pages
+            .saved
+            .as_ref()
+            .is_none_or(|saved| saved.key != key)
+        {
+            self.load_saved_page(key.clone(), url.clone(), cx);
+        }
+        let bar = self.saved_page_header(page, url, cx);
+        let state = self.live_pages.saved.as_ref().map(|p| &p.state);
+        let scripts_bar = (matches!(
+            state,
+            Some(SavedPageState::Ready {
+                has_scripts: true,
+                ..
+            })
+        ) && !crate::web_runtime::pages_may_run())
+        .then(|| {
+            self.side
+                .read(cx)
+                .scripts_bar(crate::highlights::palette(cx))
+        });
+        let body = match state {
+            Some(SavedPageState::Ready { site, .. }) => crate::web_panels::saved_page(
+                &key,
+                site.clone(),
+                self.main_window == window.window_handle(),
+                window,
+                cx,
+            ),
+            Some(SavedPageState::Failed(message)) => {
+                let retry = PushButton::new("retry-live-page", "Try again", "Load this page again")
                     .render(
                         cx,
-                        cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.remove_live_page_web_copy(id.clone(), cx)
+                        cx.listener(|this, _, _, cx| {
+                            this.close_saved_page(cx);
+                            cx.notify();
                         }),
-                    ),
+                    );
+                v_flex()
+                    .size_full()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(12.))
+                    .child(div().child(message.clone()))
+                    .child(retry)
+                    .into_any_element()
+            }
+            _ => home_note("Loading…", cx),
+        };
+        v_flex()
+            .size_full()
+            .children(scripts_bar)
+            .child(bar)
+            .child(div().flex_1().min_h_0().child(body))
+            .into_any_element()
+    }
+
+    fn saved_page_header(
+        &self,
+        page: &LivePage,
+        url: String,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = crate::highlights::palette(cx);
+        let mut buttons = h_flex()
+            .flex_wrap()
+            .gap(px(6.))
+            .items_center()
+            .child(crate::files::open_web_button(url.clone(), p));
+        let label = if page.public {
+            "Anyone with link"
+        } else {
+            "Private"
+        };
+        if page.can_manage_by_id() {
+            let id = page.id.clone();
+            let public = page.public;
+            let menu = PushButton::new(
+                "live-page-access",
+                format!("{label} ⌄"),
+                "Change who can open this link",
+            )
+            .busy(self.live_pages.busy.contains(&format!("manage:{id}")))
+            .render(
+                cx,
+                cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    let action = |change| {
+                        MenuAction::LivePage(PageAction::Manage {
+                            id: id.clone(),
+                            url: url.clone(),
+                            change,
+                        })
+                    };
+                    let rows = vec![
+                        if public {
+                            MenuRow::item("Private", "lock", action(WebChange::MakePrivate))
+                        } else {
+                            MenuRow::item("Anyone with link", "globe", action(WebChange::Share))
+                        },
+                        MenuRow::separator(),
+                        MenuRow::item("Remove web copy", "trash", action(WebChange::Remove)),
+                    ];
+                    if crate::popup_host::supported() {
+                        let entity = cx.entity().downgrade();
+                        let items = rows.clone();
+                        if crate::popup_host::open_menu(
+                            "live-page-access",
+                            true,
+                            Bounds::new(event.position(), size(px(1.), px(1.))),
+                            px(190.),
+                            window,
+                            cx,
+                            move |menu, window, cx| {
+                                crate::sidebar::fill_menu(menu, &items, entity, None, window, cx)
+                            },
+                        ) {
+                            return;
+                        }
+                    }
+                    this.open_menu(None, rows, event.position(), false, window, cx);
+                }),
             );
+            buttons = buttons.child(menu);
+        } else {
+            buttons = buttons.child(div().text_size(px(style::size::LABEL)).child(label));
         }
-        home_card(page, line, buttons.into_any_element(), cx)
+        let id = page.id.clone();
+        let copy = PushButton::new("live-page-copy", "Copy link", "Copy the link to this page")
+            .render(
+                cx,
+                cx.listener(move |this, _, window, cx| {
+                    this.run_live_page_action(PageAction::CopyLink(id.clone()), window, cx)
+                }),
+            );
+        crate::files::hosted_page_header(
+            &page.title,
+            Some(buttons.child(copy).into_any_element()),
+            None,
+            p,
+        )
     }
 
     /// A page whose file has gone, with no web copy: all there is to do is
@@ -1052,11 +1269,11 @@ impl Threadbear {
     pub(crate) fn live_pages_dump(&self, cx: &App) -> Value {
         let now = threadbear_core::sidebar::local_now();
         let home = crate::files::home_dir();
-        let row = |page: &LivePage| {
+        let row = |page: &LivePage, status: String| {
             json!({
                 "id": page.id,
                 "title": page.title,
-                "status": page.status_line(),
+                "status": status,
                 "symbol": page.symbol(),
                 "time": threadbear_core::sidebar::relative_short(page.at, &now),
                 "tip": page.tip(&home),
@@ -1066,7 +1283,7 @@ impl Threadbear {
         };
         let query = self.live_pages_query(cx);
         let hide = self.live_pages.hide_one_offs;
-        let groups = rules::groups(&self.live_pages.pages, &query, hide);
+        let visible = rules::shown(&self.live_pages.pages, &query, hide);
         let shown = self
             .live_pages_page_showing()
             .then(|| self.live_page_shown(cx))
@@ -1075,7 +1292,7 @@ impl Threadbear {
             let mut out = serde_json::Map::new();
             out.insert("id".into(), json!(page.id));
             out.insert("title".into(), json!(page.title));
-            match page.view() {
+            match self.viewer_source(page, cx) {
                 View::Page { path } => {
                     out.insert("kind".into(), json!("page"));
                     let elsewhere = self.live_page_open_elsewhere(&path, cx);
@@ -1092,11 +1309,11 @@ impl Threadbear {
                     out.insert("kind".into(), json!("web"));
                     out.insert("url".into(), json!(url));
                     out.insert("missing".into(), json!(missing));
-                    let mut buttons = vec!["Open on web"];
-                    if page.can_manage_by_id() {
-                        buttons.push("Remove web copy");
-                    }
-                    out.insert("buttons".into(), json!(buttons));
+                    let loaded = self.live_pages.saved.as_ref().is_some_and(|p| {
+                        p.key == saved_page_key(&page.id, &url)
+                            && matches!(p.state, SavedPageState::Ready { .. })
+                    });
+                    out.insert("hosted".into(), json!(loaded));
                 }
                 View::Gone => {
                     out.insert("kind".into(), json!("gone"));
@@ -1110,7 +1327,7 @@ impl Threadbear {
             Some("Loading…")
         } else if self.live_pages.pages.is_empty() {
             Some(rules::EMPTY)
-        } else if groups.is_empty() {
+        } else if visible.is_empty() {
             Some(rules::NO_MATCH)
         } else {
             None
@@ -1127,39 +1344,17 @@ impl Threadbear {
             "hideOneOffs": hide,
             "filterTip": filter_tip,
             "query": query,
-            "groups": groups.iter().map(|g| json!({
-                "title": g.title,
-                "project": g.project,
-                "count": g.pages.len(),
-                "rows": g.pages.iter().map(row).collect::<Vec<_>>(),
-            })).collect::<Vec<_>>(),
+            "rows": visible.iter().map(|p| row(p, p.subtitle().unwrap_or_default().to_owned())).collect::<Vec<_>>(),
             "note": note,
             "picked": picked,
             "panel": {
                 "available": !panel_pages.is_empty(),
                 "showing": self.dock.read(cx).is_showing(crate::shell::LIVE_PAGES),
-                "rows": panel_pages.iter().map(row).collect::<Vec<_>>(),
+                "rows": panel_pages.iter().map(|p| row(p, p.status_line())).collect::<Vec<_>>(),
             },
             "busy": self.live_pages.busy.iter().collect::<Vec<_>>(),
         })
     }
-}
-
-/// A group's heading in the list: the project's name and how many pages.
-fn group_heading(title: &str, count: usize, p: &Palette) -> impl IntoElement {
-    h_flex()
-        .items_center()
-        .justify_between()
-        .gap(px(8.))
-        .pl(px(LEADING))
-        .pr(px(TRAILING))
-        .pt(px(12.))
-        .pb(px(4.))
-        .text_size(px(style::size::DETAIL))
-        .font_semibold()
-        .text_color(p.secondary)
-        .child(div().min_w_0().truncate().child(title.to_owned()))
-        .child(div().flex_none().font_normal().child(count.to_string()))
 }
 
 /// A quiet line in the middle of the main panel.

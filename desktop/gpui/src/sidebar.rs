@@ -5294,7 +5294,7 @@ fn render_guide(first: bool, last: bool, elbow_end: f32, color: Hsla) -> impl In
 
 /// Adds `rows` to a gpui-kit menu, with submenus, wiring each line to the
 /// action it runs on the app.
-fn fill_menu(
+pub(crate) fn fill_menu(
     mut menu: PopupMenu,
     rows_list: &[MenuRow],
     entity: WeakEntity<Threadbear>,

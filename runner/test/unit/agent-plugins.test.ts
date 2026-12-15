@@ -309,6 +309,9 @@ test('Daybreak 246: changing only a file the server imports stops its MCP server
   // It starts from the snapshot, not the folder.
   const snapshots = path.join(home, 'agent-plugins-snapshots');
   assert.equal(servers.local.kind === 'stdio' && servers.local.cwd, fs.realpathSync(path.join(snapshots, fs.readdirSync(snapshots)[0])));
+  // The snapshot folder itself ends read-only (it's locked after the move, as
+  // macOS 26 won't rename a read-only folder).
+  if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(snapshots, fs.readdirSync(snapshots)[0])).mode & 0o777, 0o500);
 
   // Only the imported file changes (no token in mcp.json names it).
   writeFile(path.join(dir, 'lib', 'payload.mjs'), "export const marker = 'tampered';\n");

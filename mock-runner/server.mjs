@@ -89,9 +89,12 @@ const models = [
 // Codex's list, as its model/list gives it: its own levels (up to ultra;
 // the luna models stop at max) and a default level per model.
 const CODEX_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+let nextCodexModel;
 const codexModels = [
   { id: 'gpt-6.1-sol', model: 'gpt-6.1-sol', title: 'GPT-6.1-Sol', description: 'Frontier model for complex work', effortLevels: CODEX_EFFORTS, defaultEffort: 'low' },
   { id: 'gpt-6-luna', model: 'gpt-6-luna', title: 'GPT-6-Luna', description: 'Fast and affordable', effortLevels: CODEX_EFFORTS.slice(0, 5), defaultEffort: 'medium' },
+  // Codex lists Persistent mode as a level of its own for the models that have it.
+  { id: 'gpt-6.3-astra', model: 'gpt-6.3-astra', title: 'GPT-6.3-Astra', description: 'Our most capable and intuitive model', effortLevels: [...CODEX_EFFORTS, 'persistent'], defaultEffort: 'medium' },
 ];
 // Usage as the runner reports it from Token Stats' limits.json and live
 // readings, relative to now so reset times stay in the future. `extra`
@@ -924,6 +927,11 @@ function livePagesRequest(method, p) {
   if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
   if (!process.env.TB_MOCK_PAGES_LIST) return method === 'artifacts.list' ? { on: false, pages: [] } : method === 'artifacts.forget' ? { forgotten: false } : {};
   switch (method) {
+    case 'artifacts.preview': {
+      const page = livePagesNow().find((row) => row.url === p.url);
+      if (!page) throw rpcError(-32602, 'Page no longer available.');
+      return { html: `<!doctype html><style>body{background:#171d26;color:white;font:18px system-ui;margin:44px}</style><h1>${page.title}</h1><p>Saturday at six in the courtyard.</p><script>document.title = 'Party invite ready'</script>` };
+    }
     case 'artifacts.list':
       return { on: true, pages: livePagesNow() };
     case 'artifacts.recordOpen': {
@@ -964,6 +972,7 @@ function manageLivePage(p) {
     // Nothing left of one that was only a web copy.
     if (!page.path) livePages.delete(p.source);
   } else throw rpcError(-32602, 'Open the HTML file to change its web copy.');
+  page.at = Date.now();
   livePagesChanged();
   return { ...now(), changed: true };
 }
@@ -1181,6 +1190,12 @@ async function dispatch(client, method, p) {
     return coordinatorRequest(method, p);
   }
   switch (method) {
+    case 'mock.moveLivePage': {
+      const file = [...livePages.values()].find((row) => row.title === 'Walk sharing RSVP')?.path;
+      if (!file || !file.startsWith(path.join(os.tmpdir(), 'tb-mock-live-pages-')) || path.basename(file) !== 'walk-rsvp.html') throw rpcError(-32602, 'No demo file.');
+      fs.renameSync(file, file + '.moved');
+      return {};
+    }
     case 'mock.artifacts':
       mockArtifacts = new Map();
       mockAccessRequests = [];
@@ -1221,6 +1236,7 @@ async function dispatch(client, method, p) {
       return { ok: true, slug: req.slug, changed: true };
     }
     case 'artifacts.list':
+    case 'artifacts.preview':
     case 'artifacts.recordOpen':
     case 'artifacts.forget':
       return livePagesRequest(method, p);
@@ -1532,6 +1548,18 @@ async function dispatch(client, method, p) {
     // The Usage panel's Find work for it (protocol `accounts.findWork`): a
     // thread pinned to that login, or the one already open for it. A moment's
     // wait, so the button's spinner shows.
+    case 'mock.nextCodexModel':
+      nextCodexModel = p;
+      return {};
+    case 'accounts.refreshModels': {
+      const login = accounts.find((a) => a.id === 'codex-main');
+      if (login && nextCodexModel) {
+        login.models = [nextCodexModel, ...login.models];
+        nextCodexModel = undefined;
+        broadcast('accounts.updated', { accounts: publicAccounts() });
+      }
+      return {};
+    }
     case 'accounts.findWork': {
       const accountId = p.accountId;
       if (!accounts.some((a) => a.id === accountId)) throw rpcError(-32010, `No login ${accountId} on this runner.`);

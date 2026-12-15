@@ -1045,14 +1045,16 @@ function defaultSkillRoots(claudeMainDir?: string, codexMainDir?: string, homeDi
 
 // A snapshot's folders and files are read-only (so a server can't write into
 // its own PLUGIN_ROOT, Python's __pycache__ included) until it's removed.
-function lockTree(dir: string): void {
+// `top: false` leaves the folder itself writable: macOS 26 refuses to rename a
+// folder that isn't, so the snapshot's own folder is locked after it's moved.
+function lockTree(dir: string, top = true): void {
   for (const name of fs.readdirSync(dir)) {
     const p = path.join(dir, name);
     const st = fs.lstatSync(p);
     if (st.isDirectory()) lockTree(p);
     else if (st.isFile()) fs.chmodSync(p, st.mode & 0o111 ? 0o500 : 0o400);
   }
-  fs.chmodSync(dir, 0o500);
+  if (top) fs.chmodSync(dir, 0o500);
 }
 
 function removeTree(dir: string): void {
@@ -1191,9 +1193,11 @@ export class AgentPluginsStore {
         }
         removeTree(dest);
       }
-      // Read-only before it's in place, so it's never there writable.
-      lockTree(tmp);
+      // Everything inside is read-only before it's in place; the folder itself
+      // straight after the move.
+      lockTree(tmp, false);
       fs.renameSync(tmp, dest);
+      fs.chmodSync(dest, 0o500);
       return expected;
     } catch (e) {
       if (fs.existsSync(tmp)) removeTree(tmp);

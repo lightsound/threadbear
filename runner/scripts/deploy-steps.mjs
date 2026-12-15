@@ -253,11 +253,11 @@ function readOr(file) {
 }
 
 // node --test's summary names each failure as "test at <file>:<line>:<col>".
-// A test registered through a helper (such as testSkippedOnWindows in
-// test/helpers/platform.ts) names the helper there, with the test file in its
-// stack trace instead. If any failure block can't be mapped to a .test.ts
-// file, return [] so unitTests() reruns the whole suite rather than dropping
-// a real failure.
+// Tests registered via a helper (like testSkippedOnWindows in
+// test/helpers/platform.ts) name the helper there and the real .test.ts file
+// in their stack trace instead. If any failure block cannot be mapped to a
+// .test.ts file, return [] so unitTests() reruns the whole suite rather than
+// silently dropping a failure.
 export function failedTestFiles(output) {
   const blocks = [...output.matchAll(/^test at (\S+):\d+:\d+$/gm)];
   if (!blocks.length) return [];

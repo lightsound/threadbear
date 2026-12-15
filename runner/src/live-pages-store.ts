@@ -53,8 +53,7 @@ export type LivePage = {
   // The hash of the file's path; `web:<slug>` for a web copy with none.
   id: string;
   title: string;
-  // Missing on a web copy whose file this Mac has never opened: it opens in
-  // a browser, and is found again by its hash once the file is opened here.
+  // Absent until this Mac knows the web copy's local path.
   path?: string;
   // The file isn't there now (moved or deleted). Its web copy, if any, still is.
   missing?: true;
