@@ -646,4 +646,6 @@
 //    Claude can be tried again after an individual spend limit.
 // 140: sync:artifactPreview gives the owner's runner a single hosted page
 //    for the desktop viewer. Earlier backends still offer Open on web.
-export const API_VERSION = 140;
+// 141: Tasks workspace. A heartbeat opts in to capture from the phone and
+// browser. Tasks can have several projects, tags and an activity history.
+export const API_VERSION = 141;
