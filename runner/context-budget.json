@@ -1,8 +1,8 @@
 {
   "claude": {
     "instructions": 3895,
-    "tools": 42139,
-    "total": 46034
+    "tools": 42133,
+    "total": 46028
   },
   "codex": {
     "instructions": 2267,
@@ -13,7 +13,7 @@
   "perTool": {
     "add_button": 1947,
     "ask_secret": 1320,
-    "create_project": 1335,
+    "create_project": 1332,
     "create_thread": 2636,
     "delete_schedule": 267,
     "delete_thread": 445,
@@ -34,7 +34,7 @@
     "show_options": 3703,
     "show_panel": 1400,
     "unpin": 300,
-    "update_project": 2816,
+    "update_project": 2813,
     "update_schedule": 1756,
     "update_thread": 1720,
     "wait_for_app_restart": 764

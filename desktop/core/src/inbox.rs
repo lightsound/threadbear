@@ -241,9 +241,6 @@ pub struct ThreadSummary {
     pub woke: Option<Value>,
     #[serde(default, deserialize_with = "crate::wire::field")]
     pub starred_at: Option<String>,
-    /// A coordinator can arrive from another runner without its local registry.
-    #[serde(default, deserialize_with = "crate::wire::field")]
-    pub coordinator_project_id: Option<String>,
     #[serde(default, deserialize_with = "crate::wire::field")]
     pub archived_at: Option<String>,
     /// The quiet inbox archived it (protocol "Inbox guess"): only while
@@ -466,7 +463,7 @@ impl ThreadSummary {
     }
 
     pub fn hides_done_archive(&self) -> bool {
-        self.is_coordinator() || self.find_local_watch().is_some_and(|w| !w.stopped)
+        self.find_local_watch().is_some_and(|w| !w.stopped)
     }
 
     /// While it's on its way to another machine, what its box says in place
@@ -741,11 +738,6 @@ impl ThreadSummary {
     }
     pub fn is_archived(&self) -> bool {
         self.archived_at.is_some()
-    }
-    pub fn is_coordinator(&self) -> bool {
-        self.coordinator_project_id
-            .as_deref()
-            .is_some_and(|id| !id.trim().is_empty())
     }
     pub fn is_starred(&self) -> bool {
         self.starred_at.is_some()
@@ -1708,58 +1700,15 @@ mod tests {
         );
     }
 
+    // An older runner may still mark a thread as a project's coordinator
+    // (retired 16 Dec 2026): the field is ignored and the row is ordinary.
     #[test]
-    fn coordinator_hints_decode_leniently_and_sort_through_ordinary_sections() {
-        for value in [Value::Null, json!(3), json!({}), json!(""), json!("  ")] {
+    fn a_retired_coordinator_field_is_ignored() {
+        for value in [Value::Null, json!(3), json!({}), json!("p_a")] {
             let row = thread(1, json!({"coordinatorProjectId": value}));
-            assert!(!row.is_coordinator());
             assert_eq!(section_of(&row, now(), &HashMap::new()), "inbox");
+            assert!(!row.hides_done_archive());
         }
-        let asking = thread(
-            1,
-            json!({"coordinatorProjectId":"p_a", "waitState":"card", "needs":"you", "lastSeenSeq":10}),
-        );
-        assert!(asking.is_coordinator());
-        assert_eq!(section_of(&asking, now(), &HashMap::new()), "inbox");
-        assert_eq!(needs_you_count([&asking], now()), 1);
-        let sleeping = thread(
-            2,
-            json!({"coordinatorProjectId":"p_b", "waitState":"hibernating"}),
-        );
-        let gone = thread(
-            3,
-            json!({"coordinatorProjectId":"p_c", "archivedAt":"2026-11-06T09:00:00Z"}),
-        );
-        let starred_coord = thread(
-            4,
-            json!({"coordinatorProjectId":"p_s", "waitState":"hibernating", "starredAt":"2026-11-06T09:30:00Z"}),
-        );
-        let rows = [sleeping, gone, asking, starred_coord];
-        let sections = sections(rows.iter(), now());
-        assert_eq!(
-            sections.iter().map(|s| s.key).collect::<Vec<_>>(),
-            ["starred", "inbox", "hibernating", "archived"]
-        );
-        assert_eq!(ids(&sections, "starred"), ["t4"]);
-        assert_eq!(ids(&sections, "inbox"), ["t1"]);
-        assert_eq!(ids(&sections, "hibernating"), ["t2"]);
-        assert_eq!(ids(&sections, "archived"), ["t3"]);
-        let scheduled = thread(
-            5,
-            json!({"coordinatorProjectId":"p_d", "waitState":"scheduled"}),
-        );
-        assert_eq!(
-            section_of(&scheduled, now(), &HashMap::new()),
-            "hibernating"
-        );
-        let legacy_sleeping = thread(
-            6,
-            json!({"coordinatorProjectId":"p_e", "snoozedUntil":"9999-12-31T00:00:00Z"}),
-        );
-        assert_eq!(
-            section_of(&legacy_sleeping, now(), &HashMap::new()),
-            "hibernating"
-        );
     }
 
     fn thread(n: u32, over: Value) -> ThreadSummary {
