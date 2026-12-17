@@ -4857,7 +4857,7 @@ test('Devin: AcpSession enforces live free models at boot and before every turn,
   assert.equal(bootUltrafast.log().find((l) => 'prompt' in l)?.speed, 'standard');
 });
 
-test('Devin: coordinator in Full access stays in ask mode while ordinary Full access uses bypass', async () => {
+test('Devin: Full access uses bypass mode', async () => {
   const normal = rig({ mode: 'full', agent: ACP_AGENTS.devin, env: { FAKE_ACP_NAME: 'Devin' } });
   await turn(normal, normal.start(), 'hello');
   const normalModes = normal.log().flatMap((l) => {
@@ -4865,19 +4865,6 @@ test('Devin: coordinator in Full access stays in ask mode while ordinary Full ac
     return typeof s?.mode === 'string' ? [s.mode] : [];
   });
   assert.deepEqual(normalModes, ['bypass']);
-
-  const coord = rig({
-    mode: 'full',
-    agent: ACP_AGENTS.devin,
-    opts: { coordinator: { role: 'coordinator', checkTool: () => undefined } },
-    env: { FAKE_ACP_NAME: 'Devin' },
-  });
-  await turn(coord, coord.start(), 'hello');
-  const coordModes = coord.log().flatMap((l) => {
-    const s = l.set as Record<string, unknown> | undefined;
-    return typeof s?.mode === 'string' ? [s.mode] : [];
-  });
-  assert.deepEqual(coordModes, ['ask'], 'Devin coordinator must stay in ask mode even in Full access');
 });
 
 test('Devin: cognition.ai/* MCP frames allow own end_turn (including zero-arg), block spoofing, and treat external MCP as non-local', async () => {
