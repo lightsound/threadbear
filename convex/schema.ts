@@ -210,6 +210,17 @@ export const threadFields = {
   // one shows as its text; threadId for a thread one, at (ISO) for a
   // booked check-in.
   looseEnds: v.optional(v.array(v.object({ kind: v.string(), text: v.string(), threadId: v.optional(v.string()), at: v.optional(v.string()) }))),
+  // The done card's Tasks strip (docs/protocol/task-workspace.md, "On the
+  // phone and the website"), since API 145, only with the Tasks experiment
+  // on: the user's tasks an agent finished here, which close when they
+  // archive it unless unticked (`on`), and each "Track: " row of `next`,
+  // with the number it was added as once it has been.
+  doneTasks: v.optional(
+    v.object({
+      closes: v.array(v.object({ taskId: v.string(), number: v.number(), title: v.string(), on: v.boolean() })),
+      offers: v.array(v.object({ text: v.string(), number: v.optional(v.number()) })),
+    }),
+  ),
   // The turn (its id's first 8 characters, as message rows have it) that
   // the row's done-card fields describe, `review` and `looseEnds`, since
   // API 76: another Mac's relay puts them on that turn's end only, not on an

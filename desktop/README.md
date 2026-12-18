@@ -246,6 +246,10 @@ says whose is whose. An instance quits after an hour with no command.
   look at it with `shot <file.png>`. After an edit, `rebuild` restarts it on
   the new build with the same thread open. Look at the images before saying
   it works, then `stop`. The commands are in `gpui/src/automation.rs`.
+- For a ⌘ badge, take a shot with the control visible, run
+  `scripts/dev-app.sh do '{"cmd":"hints","on":true}'` and take another.
+  Set `on` to `false` to check that the badge disappears. This tests how the
+  badges draw. To check the key event itself, use Tinker Desk's desktop.
 - A scripted app is never in front, so opening a thread doesn't mark it read
   until you send `{"cmd":"focus"}`.
 - A click that asks first says so: `click` and `click-at` reply "ok, and it

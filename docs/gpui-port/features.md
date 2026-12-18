@@ -331,6 +331,7 @@ It comes from reading code, not from running anything, so "(unverified)" means n
 | `file.quicklook` | Quick Look fallback | PDFs and anything else | On a Mac, PDFKit shows PDFs and Quick Look makes read-only Office and iWork thumbnails from a private snapshot of the checked file (`media_view.rs`). Other systems offer the default app through the open gate. | hard | L | `HighlightsView` (`QuickLookView`) |
 | `file.textview` | Text viewer | Selectable, coloured code | gpui-kit code editor, read-only. | kit | M | `TextFileView` |
 | `file.markdown` | Markdown preview | Drawn, comfortable width, remembers mode | `TextView`. | kit | M | `TextFileView`, `HighlightsView` (`MarkdownViewMenu`) |
+| `file.patch` | Patch viewer | Unified changes, folding by file, Find and Raw text | gpui-kit Diff and the file editor | kit | M | none |
 | `file.editor` | Text editor | Edit raw, autosave, ⌘S, line numbers | gpui-kit code editor, with autosave ours (unverified that it shows line numbers). | kit | L | `TextFileView`, `LineNumberRuler` |
 | `file.find` | Find in file | Native find bar in the editor | Drawn find bar over the code editor (unverified whether the editor already has one). | build | M | `TextFileView` |
 | `file.conflict` | Conflict bar | Take the file's or Keep mine | Drawn, from `TextFileDocument` and file watching. | build | S | `TextFileView` (`ConflictBar`), `TextFileDocument` |
@@ -414,6 +415,7 @@ It comes from reading code, not from running anything, so "(unverified)" means n
 | `review.openlive` | Open live | Tries a running option | Through the open gate. | build | S | `ReviewWindow` |
 | `review.canvas` | The review as a board (removed) | Replaced by the review pane beside the thread (`review.pane`) everywhere. | none | none | none (GPUI-only) |
 | `review.pane` | The review beside its thread | Standard everywhere (macOS, Windows, Linux, and remote runners via Convex): a review opens as a tab in the pane on the right, one option at a time, its pictures, pages, clips and sounds one under the other with the agent's notes under each and its marks on the pictures (a pen on the bar hides them), a strip of small pictures along the bottom to flick between options and tick them, the ticks and the option on show as chips over the message box, whose Send answers the review | `gpui/src/review_window/pane.rs` over `ReviewSession`; macOS 14+ uses `web/src/review-pane-host.tsx` in the sealed WKWebView (`html_canvas.rs`), and Windows/Linux/older macOS use `native_body.rs` directly in GPUI. Remote runner reviews load and answer via `relay.ts` (API 131). | build | L | none (GPUI-only) |
+| `review.tabs` | Related decisions in one review | Under Tabbed comparisons, one tab per question shares the message box. Each tab keeps its pick and sends with the rest. In local reviews, None of these declines the choices and Decide later leaves the question open. | `gpui/src/review_window/pane.rs` and `ReviewSession` | build | L | none (GPUI-only) |
 
 ## 17. Navigation, shortcuts, main menu
 

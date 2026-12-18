@@ -76,6 +76,8 @@ struct TranscriptCardRenderCtx {
     hides_done_archive: bool,
     is_archived: bool,
     link_cards: std::cell::RefCell<HashMap<(String, String), AnyElement>>,
+    /// The thread's tasks by number, for a `#N` in a done card's row.
+    tasks: std::sync::Arc<HashMap<u64, crate::task_pills::Pill>>,
 }
 
 /// Each Something else box's place in the window, by ask, for a file let go
@@ -938,6 +940,7 @@ impl Composer {
         hides_done_archive: bool,
         is_archived: bool,
         link_cards: HashMap<(String, String), AnyElement>,
+        tasks: std::sync::Arc<HashMap<u64, crate::task_pills::Pill>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -953,6 +956,7 @@ impl Composer {
             hides_done_archive,
             is_archived,
             link_cards: std::cell::RefCell::new(link_cards),
+            tasks,
         });
         let body = if card.is_done() {
             self.render_done_card(card, settle.filter(|_| !cx.reduce_motion()), window, cx)
@@ -1358,6 +1362,7 @@ impl Composer {
     ) -> AnyElement {
         let mut column = v_flex().w_full();
         let this = cx.entity().downgrade();
+        let open_link = self.chip_opener(&this);
         // Background work still going (a land, a build, sub-agents): not done
         // yet, whatever the agent said, so no Done and no Archive until it's
         // over (Ville, 12 Nov). What's running is the transcript's last line.
@@ -1418,13 +1423,30 @@ impl Composer {
                         crate::icons::symbol("exclamationmark.circle")
                             .text_color(style::needs_you_text(cx))
                     };
+                    // An unmerged PR's chip in its words: "[repo #59] isn't merged".
+                    let line_words = match &end.pr {
+                        Some(pr) => crate::chips::row_words(
+                            &format!("loose-end-{n}"),
+                            vec![
+                                crate::chips::RowPiece::Chip(crate::chips::ChipKind::Pr {
+                                    title: pr.label.clone(),
+                                    url: pr.url.clone(),
+                                }),
+                                crate::chips::RowPiece::Words(format!(" {}", pr.after)),
+                            ],
+                            open_link.clone(),
+                            window,
+                            cx,
+                        ),
+                        None => end.line(&threadbear_core::chrono::Local).into_any_element(),
+                    };
                     let words = div()
                         .flex_1()
                         .min_w_0()
                         .text_size(px(style::size::BODY))
                         .line_height(px(style::size::BODY_LINE))
                         .text_color(style::label_text(cx))
-                        .child(end.line(&threadbear_core::chrono::Local));
+                        .child(line_words);
                     let mut line = h_flex()
                         .id(("loose-end", n))
                         .w_full()
@@ -1695,7 +1717,7 @@ impl Composer {
                             .with_size(px(14.))
                             .text_color(style::quiet_text(cx)),
                     ),
-                format!("Save as task: {text}"),
+                format!("Save as task: {}", threadbear_core::chips::link_words(text)),
             )
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
@@ -1705,6 +1727,61 @@ impl Composer {
             })
             .into_any_element(),
         )
+    }
+
+    /// " [pr: README images #59] [thread: Fix login]": a row's chips, for
+    /// the dump; nothing for a row with none.
+    #[cfg(feature = "automation")]
+    fn chips_said(text: &str, tasks: &HashMap<u64, crate::task_pills::Pill>, cx: &App) -> String {
+        crate::chips::row_pieces(text, tasks, cx)
+            .map(|pieces| {
+                crate::chips::described_pieces(&pieces)
+                    .iter()
+                    .map(|c| format!(" [{c}]"))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// A chip's click on the card: its link, followed as the card's links are.
+    fn chip_opener(&self, this: &gpui::WeakEntity<Self>) -> crate::chips::OpenLink {
+        let this = this.clone();
+        std::rc::Rc::new(move |target: &str, window: &mut Window, cx: &mut App| {
+            let Some(this) = this.upgrade() else {
+                return;
+            };
+            let target = target.to_owned();
+            this.update(cx, |this, cx| this.open_ask_link(&target, window, cx));
+        })
+    }
+
+    /// A follow-up's words: its PRs, threads, tasks and cards as chips
+    /// among them (B of Mike's mockups, 17 Dec 2026), its other links as
+    /// their words; just its words when it has none.
+    fn follow_up_words(
+        &self,
+        index: usize,
+        text: &str,
+        this: &gpui::WeakEntity<Self>,
+        window: &Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let tasks = self
+            .card
+            .render_ctx
+            .as_ref()
+            .map(|ctx| ctx.tasks.clone())
+            .unwrap_or_default();
+        match crate::chips::row_pieces(text, &tasks, cx) {
+            Some(pieces) => crate::chips::row_words(
+                &format!("follow-up-{index}"),
+                pieces,
+                self.chip_opener(this),
+                window,
+                cx,
+            ),
+            None => threadbear_core::chips::link_words(text).into_any_element(),
+        }
     }
 
     fn render_done_follow_ups(
@@ -1796,7 +1873,9 @@ impl Composer {
                                     .text_size(px(style::size::BODY))
                                     .line_height(px(style::size::BODY_LINE))
                                     .text_color(style::label_text(cx))
-                                    .child(follow_up.clone()),
+                                    .child(
+                                        self.follow_up_words(index, follow_up, this, window, cx),
+                                    ),
                             )
                             .when(suggested, |s| {
                                 s.child(
@@ -3152,6 +3231,17 @@ impl Composer {
                 let tick = if on { "[x]" } else { "[ ]" };
                 lines.push(format!("{tick} Close #{number} {title}"));
             }
+            // An unmerged PR still open, as its chip and words.
+            for end in card.loose_ends.iter().flatten() {
+                if let Some(pr) = &end.pr {
+                    lines.push(format!("still open: [pr: {}] {}", pr.label, pr.after));
+                }
+            }
+            let tasks = self
+                .pane
+                .upgrade()
+                .map(|pane| pane.read(cx).task_pills(usize::MAX, cx))
+                .unwrap_or_default();
             let offers = self.task_offer_rows(&card, cx);
             for (i, next) in card.next.iter().enumerate() {
                 // A task offer is ticked once it's added, and says as what.
@@ -3174,13 +3264,16 @@ impl Composer {
                 } else {
                     "[ ]"
                 };
+                // Its words as drawn, then the chips among them.
                 lines.push(format!(
-                    "{tick} {next}{}",
+                    "{tick} {}{}{}",
+                    threadbear_core::chips::link_words(next),
                     if self.card.explain.contains(&(i as i64)) {
                         " (?)"
                     } else {
                         ""
-                    }
+                    },
+                    Self::chips_said(next, &tasks, cx)
                 ));
             }
         } else {

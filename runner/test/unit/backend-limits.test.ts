@@ -1313,6 +1313,27 @@ test('Daybreak 231: a runner key can keep only so many project tasks, in rows an
   assert.equal(s.rows('projectTasks').find((t) => t.id === tid(0))!.title, 'Renamed');
 });
 
+test('deleteProjectTasks removes tasks for good with their activity, keeps the counts right, and only for its own runner', async () => {
+  const s = await setup();
+  const note = (taskId: string, n: number) => ({ id: `a_${taskId}_${n}`, taskId, kind: 'comment', body: 'A note', by: 'you', createdAt: new Date().toISOString() });
+  const ids = [tid(1), tid(2), tid(3)];
+  await call(s.ctx, sync.putProjectTasks, { key: MINI_KEY, runnerId: MINI, tasks: ids.map((id) => ({ task: task(id), activity: [note(id, 1), note(id, 2)] })) });
+  assert.equal(s.rows('taskActivity').length, 6);
+  const activityBefore = s.rows('runnerStorage').find((r) => r.runnerId === MINI)!.taskActivityBytes as number;
+  // Another runner's key can't reach them.
+  assert.notEqual(await outcome(call(s.ctx, sync.deleteProjectTasks, { key: MINI_KEY, runnerId: LAPTOP, ids: [tid(1)] })), 'ok');
+  // One it never had counts as gone too, so a retry ends the same way.
+  const gone = await call(s.ctx, sync.deleteProjectTasks, { key: MINI_KEY, runnerId: MINI, ids: [tid(1), tid(2), tid(99)] });
+  assert.deepEqual(gone, [tid(1), tid(2), tid(99)]);
+  assert.deepEqual(s.rows('projectTasks').filter((t) => t.runnerId === MINI).map((t) => t.id), [tid(3)]);
+  assert.deepEqual(s.rows('taskActivity').map((a) => a.taskId), [tid(3), tid(3)]);
+  assert.deepEqual(taskCounts(s), { rows: 1, bytes: storedTaskBytes(s) });
+  const activityAfter = s.rows('runnerStorage').find((r) => r.runnerId === MINI)!.taskActivityBytes as number;
+  assert.ok(activityAfter < activityBefore && activityAfter > 0, `${activityBefore} -> ${activityAfter}`);
+  await call(s.ctx, sync.deleteProjectTasks, { key: MINI_KEY, runnerId: MINI, ids: [tid(1)] });
+  assert.deepEqual(taskCounts(s), { rows: 1, bytes: storedTaskBytes(s) });
+});
+
 test('Daybreak 231: bytes are capped too, and growing, shrinking and the phone keep the count right', async () => {
   const s = await setup();
   const put = (tasks: { task: object; baseRev?: number }[]) => call(s.ctx, sync.putProjectTasks, { key: MINI_KEY, runnerId: MINI, tasks });
@@ -2413,4 +2434,13 @@ test('247 follow-up: a device\'s viewing note holds a thread id, nothing bigger'
   await call(s.ctx, phone.registerDevice, { token: TOKEN, apnsToken: apns(1), environment: 'production' });
   assert.equal(await outcome(call(s.ctx, phone.setViewing, { token: TOKEN, apnsToken: apns(1), threadId: 'x'.repeat(100_000), open: true })), 'badArgs');
   assert.equal(await outcome(call(s.ctx, phone.setViewing, { token: TOKEN, apnsToken: apns(1), threadId: 'T', open: true })), 'ok');
+});
+
+test("a runner key's row too big with its Tasks strip drops the strip before the follow-ups", async () => {
+  const s = await setup();
+  const closes = Array.from({ length: 40 }, (_, i) => ({ taskId: `t_${i}`, number: i + 1, title: 'x'.repeat(250), on: true }));
+  await call(s.ctx, sync.upsertThreads, { key: MINI_KEY, threads: [{ ...thread('B', MINI), next: ['Rename the helper file'], doneTasks: { closes, offers: [] } }] });
+  const row = s.rows('threads').find((r) => r.threadId === 'B') as { next?: string[]; doneTasks?: unknown };
+  assert.deepEqual(row.next, ['Rename the helper file']);
+  assert.equal(row.doneTasks, undefined);
 });

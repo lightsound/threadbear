@@ -16,15 +16,17 @@ import { FakeClock } from '../../src/clock.ts';
 import { nullLogger } from '../../src/log.ts';
 import type { LabReviewLedger } from '../../src/protocol.ts';
 import assert from 'node:assert/strict';
-import { threeWays, type View } from '../helpers/routes.ts';
-import { SCENARIOS } from '../helpers/scenario-list.ts';
+import { playInto, threeWays, type View } from '../helpers/routes.ts';
+import { call as backendCall, load, memoryBackend } from '../helpers/convex-memory.ts';
+import { OPEN_PR, SCENARIOS } from '../helpers/scenario-list.ts';
 import { phoneReviewScenario } from '../helpers/phone-review-scenario.ts';
 import { tmpDir } from '../helpers/tmp.ts';
 import { makePng } from '../helpers/png.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 
-test('phone reads review previews and submits a revision-checked answer through Convex', phoneReviewScenario);
+test('phone reads review previews and submits a revision-checked answer through Convex', () => phoneReviewScenario());
+test('phone receives named questions and sends both choices in one review', () => phoneReviewScenario(true));
 
 type Route = 'relay' | 'phone';
 type Field = 'needs' | 'asks' | 'next' | 'nextPick' | 'nextSuggested' | 'looseEnds' | 'review' | 'plans' | 'messages' | 'notes' | 'pictures' | 'failed' | 'origins' | 'waitState';
@@ -63,6 +65,21 @@ for (const s of SCENARIOS) {
     }
   });
 }
+
+test('a missing login reaches the phone and the remote failed turn, other errors stay local', async () => {
+  const { views, relayEvents } = await threeWays(async (p) => {
+    p.say('Ready.');
+    p.endTurn({ needs: 'nothing' });
+    await p.loseCodexLogin();
+  });
+  const message = 'Login unavailable on mac-mini. Sign in to Codex there, then send your message again.';
+  assert.deepEqual(views.phone.notes, [message]);
+  assert.equal(views.phone.failed, true);
+  assert.equal(relayEvents.findLast((e) => e.type === 'turn.completed')?.error, message);
+  const other = await threeWays((p) => p.fail('Login unavailable on private-host. Private CLI output.'));
+  assert.deepEqual(other.views.phone.notes, []);
+  assert.doesNotMatch(JSON.stringify(other.relayEvents), /private-host/);
+});
 
 test('each known difference is still a difference, and says why', async () => {
   const all = await Promise.all(SCENARIOS.map((s) => threeWays(s.play)));
@@ -163,6 +180,17 @@ test("a thread's questions, reads and replies are the same on every route", asyn
   }
 });
 
+// 17 Dec 2026: the Mac draws an open PR as a chip from url, label and
+// after. Convex's row keeps a loose end's words only (its validator takes
+// no more), so the other routes show the same line as text.
+test("an open PR's chip stays on this runner, and every route shows its words", async () => {
+  const scenario = SCENARIOS.find((s) => s.name === 'a done card with an open PR to merge')!;
+  const { views, refused, runner, threadId } = await threeWays(scenario.play);
+  assert.deepEqual(refused, []);
+  assert.deepEqual(runner.get(threadId).looseEnds?.ends, [OPEN_PR]);
+  for (const view of Object.values(views)) assert.deepEqual(view.looseEnds, [OPEN_PR.text]);
+});
+
 test('a missing verdict stays distinct from a pass on every route', async () => {
   const scenario = SCENARIOS.find(s => s.name === 'a review that finished without a verdict')!;
   const { views } = await threeWays(scenario.play);
@@ -253,6 +281,11 @@ test('an agent adds subtasks with a why, and a top-level task only in the words 
   await refused({ add: [{ title: 'Write popup pages', asked: 'add a' }] }, /end_turn\.next/);
   await refused({ add: [{ parent: mine.id, title: 'Write popup pages' }] }, /needs details/);
   await refused({ add: [{ parent: mine.id, title: 'Write popup pages', details: why }], edit: [{ task: '+1', parent: null }] }, /user's to do/);
+  // Tasks aren't questions: one goes on the card, into a subtask that
+  // answers it, or into a note. One from before stays editable.
+  await refused({ add: [{ parent: mine.id, title: 'Which pages need a popup?', details: why, type: 'question' }] }, /question isn't a task/);
+  await refused({ edit: [{ task: mine.id, type: 'question' }] }, /question isn't a task/);
+  await refused({ add: [{ parent: mine.id, title: 'Popup pages', details: why }], edit: [{ task: '+1', type: 'question' }] }, /question isn't a task/);
   assert.equal((await call({ add: [{ title: 'Write popup pages', asked: 'Add a task to write the  popup pages later.' }, { parent: '+1', title: 'Check what changed since 1.0.3', details: 'Nothing to write until something visible ships' }] })).isError, undefined);
   assert.deepEqual(store.list().map((t) => [t.title, t.state, t.parentId !== undefined]).sort(), [['Check what changed since 1.0.3', 'todo', true], ['Stash It release notes', 'todo', false], ['Write popup pages', 'todo', false]]);
   // Every task the call names is looked up first too.
@@ -298,6 +331,9 @@ test('an agent adds subtasks with a why, and a top-level task only in the words 
   assert.deepEqual(store.pendingCloses('source').map((t) => t.id), [mine.id]);
   assert.deepEqual(store.closeWith('source').map((t) => [t.id, t.state]), [[mine.id, 'done']]);
   assert.equal(store.create({ title: 'Logged by hand', by: 'you', projectId: 'unfiled', state: 'done' }).state, 'done');
+  // A question from before the rule can still be answered and closed.
+  const before = store.create({ title: 'Ship the popup in 1.1?', type: 'question', by: 'librarian', projectId: 'unfiled' });
+  assert.equal((await call({ edit: [{ task: before.id, type: 'question', answer: 'Yes, in 1.1', state: 'done' }] })).isError, undefined);
 });
 
 // The receipt is a desktop overlay, read from the same activity as the
@@ -370,4 +406,90 @@ test('a task hint in chat is local, expires and cannot overwrite edits or dismis
   clock.advance(31 * 60_000);
   again.markReady(changed, match);
   assert.ok(again.forDisplay(changed).ready);
+});
+
+// docs/protocol/task-workspace.md, "On the phone and the website": the done
+// card's Tasks strip reaches the phone and the website on the thread's row,
+// and their ticks come back as commands that do what the Mac's do. Before,
+// a "Track: " row was only a follow-up there, and archiving on the phone
+// closed tasks the card never mentioned.
+test('the phone and website see the Tasks strip, and their ticks add, untick and close as on the Mac', async () => {
+  process.env.RUNNER_KEY = 'owner-key';
+  delete process.env.RUNNER_KEY_NEXT;
+  const b = memoryBackend();
+  type Fn = Parameters<typeof backendCall>[1];
+  const mods = { sync: load('sync'), relay: load('relay'), phone: load('phone') } as Record<string, Record<string, Fn>>;
+  let last: Promise<unknown> = Promise.resolve();
+  const post = (_kind: string, fn: string, args: Record<string, unknown>) => {
+    const [m, name] = fn.split(':');
+    const run = last.then(() => backendCall(b.ctx, mods[m!]![name!], args));
+    last = run.catch(() => {});
+    return run;
+  };
+  let publish: (n: unknown) => void = () => {};
+  let tasksOn = true;
+  const store = new ProjectTaskStore({ home: tmpDir(), on: () => true, workspace: () => tasksOn, source: () => undefined, clock: new FakeClock(), log: nullLogger, projectExists: () => true, publish: (n) => publish(n) });
+  const mine = store.create({ projectId: 'p1', title: 'Release notes page', by: 'you' });
+  let deliver: ((v: unknown) => void) | undefined;
+  const row = 'Track: Turn on import sorting in CI';
+  const { h, sync, ids } = await playInto(post as never, { key: 'owner-key', runnerId: 'mini0000001', name: 'mac-mini' }, [
+    (p) => {
+      p.say('Done, and the release notes page is live.');
+      p.endTurn({ needs: 'nothing', next: [row, 'Rename the helper file'] });
+    },
+  ], undefined, (h) => ({
+    subscriber: { subscribe: (fn: string, _a: unknown, update: (v: unknown) => void) => ((fn === 'sync:pendingCommands' ? (deliver = update) : undefined), () => undefined), close: () => undefined },
+    commands: { update: (p: never) => h.runner.update(p) },
+    doneTasks: {
+      shown: (id: string, next: readonly string[], pickOne: boolean) => store.doneTasks(id, next, pickOne),
+      threads: () => store.doneTaskThreads(),
+      on: () => tasksOn,
+      track: (id: string, text: string) => store.trackOffer(id, text, ['p1']),
+      setClosing: (id: string, taskId: string, on: boolean) => store.setClosing(taskId, on, id),
+    },
+  }));
+  publish = (n) => h.runner.publish(n as never);
+  (h.runner as unknown as { closeTasksWith: (id: string) => string[] }).closeTasksWith = (id) => store.closeWith(id).map((t) => `#${t.number} ${t.title}`);
+  const id = ids[0]!;
+  const { sha256 } = load('lib') as { sha256: (s: string) => Promise<string> };
+  await b.ctx.db.insert('tokens', { hash: await sha256('phone-token'), name: 'iphone', kind: 'phone', expiresAt: Date.now() + 1e9, createdAt: Date.now() });
+  const strip = async () => ((await backendCall(b.ctx, mods.phone.thread!, { token: 'phone-token', threadId: id })) as { thread: { doneTasks?: unknown } }).thread.doneTasks;
+  // Commands the phone queued, taken and run by the runner as they would be.
+  const tick = async (change: Record<string, unknown>) => {
+    await backendCall(b.ctx, mods.phone.update!, { token: 'phone-token', threadId: id, change });
+    deliver!(await backendCall(b.ctx, mods.sync.pendingCommands!, { key: 'owner-key', runnerId: 'mini0000001' }));
+    for (let i = 0; i < 20 && ((await backendCall(b.ctx, mods.sync.pendingCommands!, { key: 'owner-key', runnerId: 'mini0000001' })) as unknown[]).length; i++) await new Promise((r) => setTimeout(r, 10));
+    await sync.flushNow();
+  };
+  assert.deepEqual(await strip(), { closes: [], offers: [{ text: row }] });
+  // The agent finishes the user's task here: it waits on the archive, ticked.
+  store.update(mine.id, { state: 'done', by: 'agent', addThread: id });
+  await sync.flushNow();
+  assert.deepEqual(await strip(), { closes: [{ taskId: mine.id, number: mine.number, title: 'Release notes page', on: true }], offers: [{ text: row }] });
+  // Ticked on the phone: added to Backlog, and the row says which number.
+  await tick({ trackOffer: row });
+  const added = store.offerTask({ threadId: id, text: row })!;
+  assert.equal(added.list, 'Backlog');
+  assert.deepEqual(((await strip()) as { offers: unknown[] }).offers, [{ text: row, number: added.number }]);
+  // Unticked, then ticked again, on the phone.
+  await tick({ taskClosing: { taskId: mine.id, on: false } });
+  assert.equal(((await strip()) as { closes: { on: boolean }[] }).closes[0]!.on, false);
+  await tick({ taskClosing: { taskId: mine.id, on: true } });
+  // Tasks switched off in Settings: the strip goes; on again, it's back.
+  const switched = async (on: boolean) => {
+    tasksOn = on;
+    h.runner.publish({ method: 'settings.updated', params: { settings: {} } } as never);
+    await sync.flushNow();
+  };
+  await switched(false);
+  assert.equal(await strip(), undefined);
+  await switched(true);
+  assert.equal(((await strip()) as { closes: { on: boolean }[] }).closes[0]!.on, true);
+  // Archived on the phone: it closes, as the card said, and the row has no strip.
+  await tick({ archive: true });
+  assert.equal(store.get(mine.id)!.state, 'done');
+  assert.equal(await strip(), undefined);
+  const notes = (h.runner.events(id, {}).events as { type: string; text?: string }[]).filter((e) => e.type === 'system.note').map((e) => e.text);
+  assert.ok(notes.includes('Closed with this thread: #1 Release notes page.'));
+  await sync.stop();
 });

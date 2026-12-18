@@ -204,6 +204,8 @@ Before(async function (this: ThreadbearWorld, { pickle }) {
   else delete process.env.TB_MOCK_TASK_READY;
   if (pickle.tags.some((t) => t.name === '@project-tasks-off')) process.env.TB_MOCK_TASKS_OFF = '1';
   else delete process.env.TB_MOCK_TASKS_OFF;
+  if (pickle.tags.some((t) => t.name === '@review.tabs')) process.env.TB_MOCK_REVIEW_TABS = '1';
+  else delete process.env.TB_MOCK_REVIEW_TABS;
   // Example annotations on the demo review.
   if (pickle.tags.some((t) => t.name === '@review.pane')) process.env.TB_MOCK_REVIEW_NOTES = '1';
   else delete process.env.TB_MOCK_REVIEW_NOTES;

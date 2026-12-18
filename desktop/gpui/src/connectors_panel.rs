@@ -201,7 +201,9 @@ impl Threadbear {
                 .iter()
                 .filter(|s| logo.is_some() && service_logo(s) == logo)
                 .count();
+            let own_app = needs_own_app(shared, &service.id);
             let hint = match count {
+                0 if own_app => format!("Needs your own {} app", service.title),
                 0 => match service.id.as_str() {
                     "deepwiki" => "No sign-in needed".into(),
                     "gmail" | "gcal" => "Google Cloud setup required".into(),
@@ -210,17 +212,31 @@ impl Threadbear {
                 1 => format!("Also on {host}"),
                 _ => format!("{count} accounts on {host}"),
             };
-            let controls = h_flex()
-                .gap(px(10.))
-                .items_center()
-                .child(text_line(hint, 12., style::secondary_text(cx)))
-                .child(self.shared_button(
+            let button = if own_app {
+                self.shared_button(
+                    "setup",
+                    &service.id,
+                    "Set up with an agent",
+                    format!(
+                        "Start a thread that helps you make your own {} app and connect it",
+                        service.title
+                    ),
+                    cx,
+                )
+            } else {
+                self.shared_button(
                     "enable",
                     &service.id,
                     "Add",
                     format!("Add {} on this device", service.title),
                     cx,
-                ));
+                )
+            };
+            let controls = h_flex()
+                .gap(px(10.))
+                .items_center()
+                .child(text_line(hint, 12., style::secondary_text(cx)))
+                .child(button);
             rows.push((
                 service_label(service, None, false, cx),
                 controls.into_any_element(),
@@ -327,7 +343,17 @@ impl Threadbear {
             ));
         }
         if fresh || panel.expanded {
-            lines.extend(page.available.iter().map(|s| format!("{} [Add]", s.title)));
+            let shared = panel.shared.as_ref();
+            lines.extend(page.available.iter().map(|s| {
+                if shared.is_some_and(|v| needs_own_app(v, &s.id)) {
+                    format!(
+                        "{}: Needs your own {} app [Set up with an agent]",
+                        s.title, s.title
+                    )
+                } else {
+                    format!("{} [Add]", s.title)
+                }
+            }));
         }
         json!({
             "shown": self.settings_showing(Tab::Connectors, cx),
@@ -462,6 +488,11 @@ pub(crate) fn automation(
     )))
 }
 
+/// A built-in service that works only through an app the user makes
+/// (Slack): Set up with an agent in place of Add (`setup: "agent"`).
+fn needs_own_app(shared: &Value, id: &str) -> bool {
+    items(shared, "services").any(|s| s["id"] == id && s["setup"] == "agent")
+}
 fn items<'a>(v: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
     v[key].as_array().into_iter().flatten()
 }
@@ -493,6 +524,7 @@ impl Threadbear {
             json!({"action":action,"id":id})
         };
         let report = !read || self.connectors_panel.refreshing;
+        let setup = action == "setup";
         let client = self.client.clone();
         self.connectors_panel.pending = Some(format!("{action}-{id}"));
         cx.notify();
@@ -502,7 +534,12 @@ impl Threadbear {
                 t.connectors_panel.pending = None;
                 match result {
                     Ok(v) if v["state"] == "unavailable" => t.connectors_panel.shared = None,
-                    Ok(v) => t.connectors_panel.shared = Some(v),
+                    Ok(v) => {
+                        if setup {
+                            t.open_setup_thread(&v, cx);
+                        }
+                        t.connectors_panel.shared = Some(v);
+                    }
                     Err(e) if e.code == -32601 => t.connectors_panel.shared = None,
                     Err(e) if report => t.show_error(e.message, cx),
                     Err(_) => {}
@@ -513,6 +550,36 @@ impl Threadbear {
             .ok();
         })
         .detach();
+    }
+
+    /// Set up with an agent: the runner started a thread, which opens in
+    /// the main window, in front.
+    fn open_setup_thread(&mut self, v: &Value, cx: &mut Context<Self>) {
+        let id = field(v, "threadId").to_owned();
+        if id.is_empty() {
+            self.show_error(
+                "The runner didn't say what thread it started.".to_owned(),
+                cx,
+            );
+            return;
+        }
+        // Listed now, so it opens before threads.created.
+        if let Ok(thread) =
+            serde_json::from_value::<threadbear_core::inbox::ThreadSummary>(v["thread"].clone())
+        {
+            if thread.id == id {
+                self.store_reply_summary(thread);
+            }
+        }
+        let (me, window) = (cx.entity().downgrade(), self.main_window);
+        cx.defer(move |cx| {
+            window
+                .update(cx, |_, window, cx| {
+                    me.update(cx, |this, cx| this.open_from_outside(id, window, cx))
+                        .ok()
+                })
+                .ok();
+        });
     }
 
     fn shared_button(

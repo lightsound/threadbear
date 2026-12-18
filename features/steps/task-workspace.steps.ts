@@ -4,6 +4,17 @@ import type { ThreadbearWorld } from '../support/world.ts';
 
 type Label = { label: string };
 
+Then(/^New task has even gaps around Save and (no|all five) shortcut badges$/, async function (this: ThreadbearWorld, count: string) {
+  const expected = count === 'no' ? '' : '⌘⇧P ⌘⇧O ⌘⇧L ⌘⇧D ⌘⇧K';
+  const { above, below, keys } = JSON.parse(await this.app.do({ cmd: 'task-capture-layout' })) as {
+    above: number; below: number; keys: string[];
+  };
+  if (!(above > 0 && below > 0 && Math.abs(above - below) <= 1)) {
+    throw new Error(`Save has ${above} points above it and ${below} below it`);
+  }
+  if (keys.join(' ') !== expected) throw new Error(`Expected keys "${expected}", saw "${keys.join(' ')}"`);
+});
+
 Then('the thread has {int} task control(s) named {string}', async function (this: ThreadbearWorld, count: number, name: string) {
   await this.until(`${count} task controls named "${name}"`, async () => {
     const labels = JSON.parse(await this.app.do({ cmd: 'labels' })) as Label[];
@@ -40,6 +51,14 @@ Then('the task {string} was saved as {word} priority in project {string}', async
     const { task } = JSON.parse(okValue(response)) as { task?: { priority?: string; projectIds?: string[]; projectId?: string } };
     const projects = task?.projectIds ?? (task?.projectId ? [task.projectId] : []);
     return task?.priority === priority && projects.includes(projectId);
+  });
+});
+
+Then('the task {string} was saved to be titled in the background, with {string} as its details', async function (this: ThreadbearWorld, title: string, details: string) {
+  await this.until(`"${title}" saved with its words as details`, async () => {
+    const response = await this.app.do({ cmd: 'mock', method: 'taskByTitle', params: { title } });
+    const { task } = JSON.parse(okValue(response)) as { task?: { details?: string; autoTitle?: boolean } };
+    return task?.details === details && task.autoTitle === true;
   });
 });
 
@@ -82,3 +101,57 @@ When('the agent there finishes my task {string}', async function (this: Threadbe
   okValue(await this.app.do({ cmd: 'mock', method: 'taskClosing', params: { title, threadId: d.selection?.id } }));
   await finishTurn(this, d.selection?.id, []);
 });
+
+// A task row's own right-click menu (task_row_menu.rs), through real events.
+async function rightClickTask(world: ThreadbearWorld, title: string, keep: boolean): Promise<string[]> {
+  await world.until(`"${title}" in Tasks`, async () => {
+    const labels = JSON.parse(await world.app.do({ cmd: 'labels' })) as Label[];
+    return labels.some((item) => item.label === `Open task ${title}`);
+  });
+  const answer = await world.app.do({ cmd: 'realMenu', tipPrefix: `Open task ${title}`, right: true, keep }, 20);
+  return JSON.parse(answer.slice(answer.indexOf('['))) as string[];
+}
+
+When('I right-click the task {string} in Tasks', async function (this: ThreadbearWorld, title: string) {
+  this.menuTitles = await rightClickTask(this, title, false);
+});
+
+When('I right-click the task {string} in Tasks and choose {string}', async function (this: ThreadbearWorld, title: string, line: string) {
+  await rightClickTask(this, title, true);
+  await this.app.do({ cmd: 'menu-popover', click: line });
+});
+
+Then('a dialog offers {string}', async function (this: ThreadbearWorld, list: string) {
+  const wanted = list.split(' | ');
+  let seen: string[] = [];
+  const deadline = Date.now() + 5_000;
+  for (;;) {
+    seen = JSON.parse(okValue(await this.app.do({ cmd: 'dialogs' }))) as string[];
+    if (seen.some((d) => wanted.every((w) => d.includes(w)))) return;
+    if (Date.now() > deadline) throw new Error(`no dialog with ${list}: ${JSON.stringify(seen)}`);
+    await new Promise((r) => setTimeout(r, 100));
+  }
+});
+
+// The dialog slides in, and a press while it moves can miss the button (17 Dec:
+// CI's Delete did nothing). So once a press has had a second to close it,
+// press again, until no dialog offers the button.
+When('I press {string} in the dialog', async function (this: ThreadbearWorld, title: string) {
+  const offered = async () => (JSON.parse(okValue(await this.app.do({ cmd: 'dialogs' }))) as string[]).some((d) => d.split(', ').includes(title));
+  for (let press = 0; press < 5; press++) {
+    okValue(await this.app.do({ cmd: 'click', title }));
+    for (const waitUntil = Date.now() + 1_000; Date.now() < waitUntil;) {
+      await new Promise((r) => setTimeout(r, 100));
+      if (!(await offered())) return;
+    }
+  }
+  throw new Error(`pressing ${title} left the dialog up`);
+});
+
+Then('the runner has no task {string}', async function (this: ThreadbearWorld, title: string) {
+  await this.until(`no task "${title}" on the runner`, async () => {
+    const { task } = JSON.parse(okValue(await this.app.do({ cmd: 'mock', method: 'taskByTitle', params: { title } }))) as { task?: unknown };
+    return task === undefined;
+  });
+});
+

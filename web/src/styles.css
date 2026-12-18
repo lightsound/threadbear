@@ -652,7 +652,8 @@ a.task-body:hover { text-decoration: none; }
 .ask-q { font-weight: 600; }
 .ask-q .md p { margin-bottom: 4px; }
 .ask-why { font-weight: 400; color: var(--muted); font-size: 13.5px; margin-top: 2px; }
-.choices { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+/* flex: none: a tall card scrolls (.card's max-height) rather than squashing and clipping its lists. */
+.choices { display: flex; flex-direction: column; flex: none; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
 .choice { display: flex; align-items: flex-start; gap: 10px; padding: 8px 12px; border: 0; background: none; text-align: left; width: 100%; font-size: 14px; }
 .choice + .choice { border-top: 1px solid var(--line); }
 .choice:hover { background: var(--hover); }
@@ -671,6 +672,13 @@ a.task-body:hover { text-decoration: none; }
 .choice .pick { color: var(--muted); font-size: 12px; margin-left: 8px; }
 .choice .pick .star { color: #d9b154; font-size: 10px; }
 .choice .desc { display: block; color: var(--muted); font-size: 12.5px; }
+/* The done card's Tasks strip (done-tasks.ts), above its follow-ups: the words wrap, the state keeps right. */
+.done-tasks { margin-bottom: 10px; }
+.choice.task-row .task-words { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.choice.task-row .task-state { flex: none; color: var(--muted); font-size: 12px; margin-top: 2px; white-space: nowrap; }
+.choice.task-row:disabled { cursor: default; }
+/* Added is done, not unavailable: it reads as the Mac's does. */
+.choice.task-row.added:disabled { opacity: 1; }
 .ask-links { display: flex; gap: 8px; flex-wrap: wrap; }
 .approval-input { margin: 0; background: var(--code); border-radius: 8px; padding: 8px 10px; white-space: pre-wrap; max-height: 200px; overflow: auto; }
 .composer { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px 10px 16px; }
@@ -979,10 +987,29 @@ a.lab-review-head:hover { color: var(--muted); }
 .workspace header, .capture-task > div { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .workspace-list > header .muted, .task-history header .muted { margin-right: auto; }
 .workspace-list > header input { width: clamp(110px, 15vw, 230px); }
-.workspace input, .workspace select, .workspace textarea, .workspace button:not(.task-tick, .task-body, .task-group-head, .clear) { border: 1px solid var(--line); background: var(--raised); color: var(--text); font: inherit; padding: 6px 9px; border-radius: 7px; }
+.workspace input, .workspace select, .workspace textarea, .workspace button:not(.task-tick, .task-body, .task-group-head, .clear, .menu-choice, .task-fold button, .task-quiet, .task-more) { border: 1px solid var(--line); background: var(--raised); color: var(--text); font: inherit; padding: 6px 9px; border-radius: 7px; }
 .workspace select { max-width: 45%; }
 .workspace button:not(:disabled):hover { color: var(--link); }
 .workspace button.save-task:not(:disabled), .workspace button[aria-pressed=true] { color: var(--link); background: var(--accent-soft); border-color: transparent; }
+.task-counts { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 13px; }
+.task-capture-row { display: flex; align-items: flex-start; gap: 8px; margin: 18px 0 8px; }
+.task-capture-row .capture-task { flex: 1; min-width: 0; margin: 0; }
+.task-tools { display: flex; gap: 2px; padding-top: 4px; }
+.workspace .task-row { gap: 6px; }
+.task-fold { flex: none; width: 16px; display: grid; place-items: center; }
+.task-fold button, .task-quiet { display: flex; align-items: center; gap: 8px; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--muted); font: inherit; }
+.task-fold button { width: 16px; height: 16px; justify-content: center; }
+.task-fold svg, .task-quiet svg { width: 10px; height: 10px; transition: transform 0.15s; }
+.task-fold svg.open, .task-quiet svg.open { transform: rotate(90deg); }
+.task-quiet { flex: 1; padding: 8px 0 8px 3px; font-size: 12px; }
+.task-row.quiet { opacity: 0.55; }
+.task-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.workspace .task-text .task-labels { max-width: 100%; }
+.task-chip { flex: none; display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); }
+.task-chip svg { width: 12px; height: 12px; }
+.task-when { flex: none; min-width: 26px; text-align: right; font-size: 12px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.task-more { margin: 14px 0 0 26px; padding: 0; border: 0; background: none; color: var(--muted); font: inherit; font-size: 13px; }
+.task-more:hover { color: var(--link); }
 .capture-task { margin: 18px 0 8px; padding: 7px 10px; border: 1px solid var(--line-strong); border-radius: 9px; }
 .capture-task > div + div { margin-top: 6px; }
 .capture-task svg, .task-history svg { width: 14px; height: 14px; color: var(--muted); }
@@ -1010,7 +1037,7 @@ a.lab-review-head:hover { color: var(--muted); }
   .task-history { width: 100%; border-left: none; }
   .workspace-list > header input { flex: 1; }
   .workspace .task-body { flex-wrap: wrap; gap: 3px 6px; }
-  .workspace .task-title { flex-basis: calc(100% - 44px); }
-  .task-labels { margin-left: 40px; max-width: calc(100% - 42px); }
+  .workspace .task-text { flex-basis: calc(100% - 70px); }
+  .workspace .task-title { white-space: normal; }
   .workspace .task-owner { display: none; }
 }

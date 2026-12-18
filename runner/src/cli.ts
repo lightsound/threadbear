@@ -461,12 +461,12 @@ async function resolveLandTarget(
   return { target, from, ownWorktree };
 }
 
-// Below Full access (or inside a macOS Seatbelt sandbox), `tb land` cannot
-// safely or reliably run landing checks inside the agent's shell sandbox.
-// For a limited thread's own worktree, rebase/preflight locally and ask the
-// runner via a commit-pinned approval card (`threads.land`) to land outside
-// the sandbox. Returns an exit code when handled, or undefined to continue
-// with an ordinary unsandboxed landing.
+// Below Full access, `tb land` doesn't run landing checks in the agent's
+// shell, and inside a macOS Seatbelt sandbox (Codex's, or one the user
+// turned on in Claude's settings) it can't. For a limited thread's own
+// worktree, rebase/preflight locally and ask the runner via a commit-pinned
+// approval card (`threads.land`) to land it. Returns an exit code when
+// handled, or undefined to continue with an ordinary landing.
 async function restrictedLand(cfg: ReturnType<typeof loadConfig>, dryRun: boolean, allowFormat?: string, full = false): Promise<number | undefined> {
   const threadId = process.env.THREADBEAR_THREAD_ID;
   const hasThreadKey = Boolean(process.env.THREADBEAR_THREAD_KEY);
@@ -502,11 +502,11 @@ async function restrictedLand(cfg: ReturnType<typeof loadConfig>, dryRun: boolea
     }
     if (!whoami.limited) {
       if (!sandboxed) return undefined;
-      console.error("tb land cannot run landing checks inside this turn's macOS sandbox (Claude's sandbox opens on the next turn after switching to Full access). Send a new message so the next turn runs unsandboxed, or click Land in Threadbear.");
+      console.error("tb land cannot run landing checks inside this macOS sandbox: Claude Code's own, if it's on in your Claude settings, or a Codex turn's, which it keeps until the next turn after a switch to Full access. Click Land in Threadbear, turn Claude Code's sandbox off, or on Codex send a new message.");
       return 1;
     }
     if (dryRun) {
-      console.error("tb land --dry-run cannot run landing checks from a thread below Full access. Run tb land (which asks on a card to land outside the sandbox), click Land, or switch to Full access.");
+      console.error("tb land --dry-run cannot run landing checks from a thread below Full access. Run tb land (which asks on a card to land it), click Land, or switch to Full access.");
       return 1;
     }
     const callerId = whoami.threadId ?? threadId;
@@ -531,7 +531,7 @@ async function restrictedLand(cfg: ReturnType<typeof loadConfig>, dryRun: boolea
     if (prep.status === 'upToDate') return 0;
     if (prep.status === 'error') return prep.code;
 
-    console.log(`Waiting for approval in Threadbear to land ${resolved.target.branch} (${prep.commit.slice(0, 9)}) outside the sandbox...`);
+    console.log(`Waiting for approval in Threadbear to land ${resolved.target.branch} (${prep.commit.slice(0, 9)})...`);
     const signals: NodeJS.Signals[] = ['SIGINT', 'SIGTERM', 'SIGHUP'];
     const onStop = (s: NodeJS.Signals) => {
       client?.close();

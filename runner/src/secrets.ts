@@ -25,6 +25,9 @@ export type SecretFiles = { file: string; askpass: string };
 export class SecretStore {
   private key?: crypto.KeyObject;
   private sweepTimer?: NodeJS.Timeout;
+  // Which thread each answer was for, in memory only: connectors.saveClient
+  // takes only the calling thread's own answers (shared-connectors.ts).
+  private owners = new Map<string, string>();
 
   private readonly secretsDir: string;
   private readonly now: () => number;
@@ -43,7 +46,7 @@ export class SecretStore {
 
   // Writes an answer to a new owner-only file and its askpass helper.
   // `wx` never follows or replaces an existing path.
-  write(value: string): SecretFiles {
+  write(value: string, owner?: string): SecretFiles {
     fs.mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     fs.chmodSync(this.dir, 0o700);
     const name = crypto.randomBytes(16).toString('hex');
@@ -59,7 +62,19 @@ export class SecretStore {
       fs.rmSync(file, { force: true });
       throw e;
     }
+    if (owner) this.owners.set(name, owner);
     return { file, askpass };
+  }
+
+  // The thread an answer file (its name) was written for, if this runner
+  // wrote it since it started.
+  ownerOf(name: string): string | undefined {
+    return this.owners.get(name);
+  }
+
+  // An answer that was used up and deleted.
+  forget(name: string): void {
+    this.owners.delete(name);
   }
 
   // Removes files older than a day. Returns how many went.
@@ -77,6 +92,7 @@ export class SecretStore {
       try {
         if (this.now() - fs.statSync(p).mtimeMs <= SECRET_TTL_MS) continue;
         fs.rmSync(p, { force: true });
+        this.owners.delete(name);
         removed++;
       } catch {
         // gone already

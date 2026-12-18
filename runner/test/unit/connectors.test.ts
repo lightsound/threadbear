@@ -589,6 +589,204 @@ test('shared MCP starts without a separate install and rotates the local grant a
   assert.deepEqual(hub.servers('same-thread', 'claude'), {});
 });
 
+// A mail watcher's wait_for_mail calls overlap back to back, so there's
+// never a moment with no call, and a reload that waited for one was refused
+// for good (bruce, 17 Dec). Long polls don't hold a reload up: it cuts them
+// short and each answers as if its wait ran out.
+test('reload cuts long polls short, waits a while for other calls, and a stop while waiting starts nothing', async (t) => {
+  const { SharedConnectors } = await import('../../src/shared-connectors.ts');
+  const hub = new SharedConnectors({ home: tmpDir(), port: 0 });
+  t.after(() => hub.stop());
+  assert.equal((await hub.configure({ action: 'enable', id: 'gmail' })).state, 'running');
+  const server = () => {
+    const host = hub['host'];
+    if (host.state !== 'running') throw Error('Expected a running host');
+    return host.server;
+  };
+  let answer = Promise.withResolvers<void>();
+  // A Gmail whose wait_for_mail waits until it's stopped and whose other
+  // tools answer when the test says.
+  const fakeGmail = (s: ReturnType<typeof server>) => {
+    const gmail = s.manager.get('gmail')!;
+    s.manager.resolve = (name) => ({ connection: gmail, original: name.slice('gmail__'.length) });
+    gmail.callTool = (original, args, { signal } = {}) =>
+      original === 'wait_for_mail' && args.historyId
+        ? new Promise((_, reject) => signal?.addEventListener('abort', () => reject(new Error('Request cancelled'))))
+        : answer.promise.then(() => ({ content: [{ type: 'text', text: '{}' }] }));
+    const watcher = { id: 'watcher', title: 'Mail watcher', upstreams: ['gmail'], toolSeparator: '__' as const };
+    return (tool: string, args: Record<string, unknown> = {}) => s.gateway.callTool({ agent: watcher, tailscaleLogin: null }, 'gmail__' + tool, args);
+  };
+  const reloadWaits = (s: ReturnType<typeof server>) => assert.equal(s.gateway['idleWaiters'].size, 1);
+
+  const first = server();
+  const call = fakeGmail(first);
+  const waits = [call('wait_for_mail', { historyId: '41', waitSeconds: 90 }), call('wait_for_mail', { historyId: '41', waitSeconds: 90 })];
+  answer = Promise.withResolvers<void>();
+  const search = call('search_threads');
+  let settled = false;
+  const reload = hub.configure({ action: 'reload' }).finally(() => (settled = true));
+  reloadWaits(first);
+  await assert.rejects(hub.configure({ action: 'disable', id: 'gmail' }), /Connectors are changing/);
+  assert.equal(settled, false);
+  answer.resolve();
+  await search;
+  // Woken by the last ordinary call ending, not by the 30 s limit.
+  const prompt = await Promise.race([reload, new Promise<'slow'>((r) => setTimeout(r, 2_000, 'slow'))]);
+  assert.notEqual(prompt, 'slow');
+  assert.equal((await reload).state, 'running');
+  assert.notEqual(server(), first);
+  for (const result of await Promise.all(waits)) {
+    assert.equal(result.isError, undefined);
+    assert.deepEqual(JSON.parse((result.content[0] as { text: string }).text), { historyId: '41', newMail: false });
+  }
+
+  const second = server();
+  const again = fakeGmail(second);
+  // Once the host is closing, a long poll that only now arrives answers at once.
+  second.gateway.stopLongPolls();
+  const late = await again('wait_for_mail', { historyId: '7' });
+  assert.deepEqual(JSON.parse((late.content[0] as { text: string }).text), { historyId: '7', newMail: false });
+  answer = Promise.withResolvers<void>();
+  const stuck = again('search_threads');
+  // A first wait_for_mail only fetches a historyId: it holds a reload like any call.
+  const bootstrap = again('wait_for_mail');
+  assert.equal(second.gateway.callsInFlight({ longPolls: false }), 2);
+  const timedOut = t.mock.method(second.gateway, 'drain', async () => {});
+  await assert.rejects(hub.configure({ action: 'reload' }), /Finish pending connector calls/);
+  timedOut.mock.restore();
+  assert.equal(server(), second);
+
+  const waiting = hub.configure({ action: 'reload' });
+  reloadWaits(second);
+  const stopping = hub.stop();
+  answer.resolve();
+  await stuck;
+  await bootstrap;
+  await assert.rejects(waiting, /Connectors are changing/);
+  await stopping;
+  assert.equal(hub['host'].state, 'available');
+});
+
+// Slack lets agents in only through an app each workspace makes for itself
+// (Marketplace apps aside), so Settings › Connectors offers a thread that
+// walks the user through making one (connector-setups/slack.md). Its keys
+// reach the runner only as ask_secret's answers, never through the thread.
+test("a service that needs the user's own app: a setup thread, then keys only from ask_secret's answers", async (t) => {
+  const { SharedConnectors } = await import('../../src/shared-connectors.ts');
+  const { SecretStore } = await import('../../src/secrets.ts');
+  const home = tmpDir();
+  const store = new SecretStore(path.join(home, 'secrets'));
+  const started: { text: string; title: string }[] = [];
+  const opened: string[] = [];
+  const hub = new SharedConnectors({
+    home,
+    port: 0,
+    startSetup: (p) => (started.push(p), { id: 'setup-thread' }),
+    askedDir: () => store.dir,
+    answerOwner: (name) => store.ownerOf(name),
+    open: async (url) => void opened.push(url),
+  });
+  t.after(() => hub.stop());
+  const row = (id: string) => hub.status().services.find((s) => s.id === id);
+  assert.equal(row('slack')?.setup, 'agent');
+  assert.equal(row('notion')?.setup, undefined);
+  await assert.rejects(hub.configure({ action: 'enable', id: 'slack' }), /Set up with an agent/);
+  await assert.rejects(hub.configure({ action: 'setup', id: 'notion' }), /no app of your own/);
+
+  const setup = await hub.configure({ action: 'setup', id: 'slack' });
+  assert.equal('threadId' in setup && setup.threadId, 'setup-thread');
+  assert.equal(started[0].title, 'Set up Slack');
+  assert.doesNotMatch(started[0].text, /\{\{/);
+  const link = /https:\/\/api\.slack\.com\/apps\?new_app=1&manifest_json=(\S+)/.exec(started[0].text);
+  assert.ok(link, started[0].text);
+  const manifest = JSON.parse(decodeURIComponent(link[1]));
+  assert.deepEqual(manifest.oauth_config, {
+    redirect_urls: ['http://127.0.0.1:0/oauth/callback'],
+    scopes: { user: ['chat:write', 'channels:read', 'channels:history', 'users:read', 'search:read.public'] },
+    pkce_enabled: false,
+  });
+  assert.equal(manifest.settings.is_mcp_enabled, true);
+  assert.equal(manifest.settings.token_rotation_enabled, false);
+
+  const clientId = store.write('1234.5678', 'setup-thread');
+  const secret = store.write('sample-secret', 'setup-thread');
+  const elsewhere = path.join(home, 'elsewhere');
+  fs.writeFileSync(elsewhere, 'not an answer');
+  const save = (p: Record<string, unknown>) => hub.saveClient({ id: 'slack', clientIdFile: clientId.file, secretFile: secret.file, byThread: 'setup-thread', ...p });
+  await assert.rejects(save({ secretFile: elsewhere }), /ask_secret gave you/);
+  await assert.rejects(save({ secretFile: secret.askpass }), /ask_secret gave you/);
+  await assert.rejects(save({ secretFile: path.join(store.dir, '..', 'asked', '..', path.basename(secret.file)) }), /ask_secret gave you/);
+  if (process.platform !== 'win32') {
+    const planted = path.join(store.dir, 'a'.repeat(32));
+    fs.symlinkSync(elsewhere, planted);
+    await assert.rejects(save({ secretFile: planted }), /ask_secret gave you/);
+    // Even the user's own call doesn't follow a link planted among the answers.
+    await assert.rejects(hub.saveClient({ id: 'slack', clientId: '1.2', secretFile: planted }), /gone/);
+  }
+  // A thread can't hand over the secret itself, only its answer file, and
+  // only its own: another thread's answer is refused.
+  await assert.rejects(save({ secretFile: undefined, clientSecret: 'inline' }), /ask_secret gave you/);
+  await assert.rejects(save({ secretFile: store.write('their-secret', 'other-thread').file }), /ask_secret gave you/);
+  // Only the thread Set up with an agent started may save keys at all.
+  const theirs = { clientIdFile: store.write('1.2', 'other-thread').file, secretFile: store.write('s', 'other-thread').file };
+  await assert.rejects(save({ ...theirs, byThread: 'other-thread' }), /Only the thread Set up with an agent started/);
+  await assert.rejects(save({ id: 'notion' }), /no app of your own/);
+  const blank = store.write('   ', 'setup-thread');
+  await assert.rejects(save({ secretFile: blank.file }), /Client Secret doesn't look right/);
+  // A secret can't pass as the Client ID, which goes in the sign-in page's address.
+  await assert.rejects(save({ clientIdFile: secret.file }), /Client ID doesn't look right/);
+
+  // From a thread nothing opens: the user clicks Connect in Settings.
+  const saved = await save({});
+  assert.equal(saved.opened, false);
+  assert.deepEqual(opened, []);
+  const clients = path.join(home, 'secrets', 'shared-connectors', 'secrets', 'clients', 'slack.json');
+  assert.deepEqual(JSON.parse(fs.readFileSync(clients, 'utf8')), { client_id: '1234.5678', client_secret: 'sample-secret' });
+  if (process.platform !== 'win32') assert.equal(fs.statSync(clients).mode & 0o777, 0o600);
+  for (const f of [clientId.file, clientId.askpass, secret.file, secret.askpass]) assert.equal(fs.existsSync(f), false, 'a used answer is removed');
+  assert.equal(row('slack')?.setup, undefined);
+  assert.equal(row('slack')?.enabled, true);
+  // Its setup thread is done with: a second save from it is refused.
+  await assert.rejects(save({ clientIdFile: store.write('3.4', 'setup-thread').file, secretFile: store.write('t', 'setup-thread').file }), /Only the thread/);
+  for (let i = 0; i < 100 && hub.setupStatus('slack').state === 'connecting'; i++) await new Promise((r) => setTimeout(r, 20));
+  assert.equal(hub.setupStatus('slack').state, 'signed_out');
+  assert.throws(() => hub.setupStatus('invented'), /Unknown service/);
+
+  // Once someone has signed in, swapping the app behind it is the user's.
+  const tokens = path.join(home, 'secrets', 'shared-connectors', 'secrets', 'oauth', 'slack.json');
+  fs.mkdirSync(path.dirname(tokens), { recursive: true });
+  fs.writeFileSync(tokens, JSON.stringify({ tokens: { 'https://slack.com': { access_token: 'sample', token_type: 'bearer' } } }));
+  await hub.configure({ action: 'setup', id: 'slack' });
+  const otherId = store.write('9.9', 'setup-thread');
+  const otherSecret = store.write('other-secret', 'setup-thread');
+  await assert.rejects(save({ clientIdFile: otherId.file, secretFile: otherSecret.file }), /already signed in/);
+  // The user may, which signs the old app out and opens the new sign-in.
+  const mine = await hub.saveClient({ id: 'slack', clientId: '9.9', clientSecret: 'other-secret' });
+  assert.equal(mine.opened, true);
+  assert.match(opened[0], /\/admin\/login\?next=%2Fadmin%2Fconnect%2Fslack&code=/);
+  assert.equal(JSON.parse(fs.readFileSync(clients, 'utf8')).client_id, '9.9');
+  assert.equal(fs.existsSync(tokens), false, "the old app's sign-in goes with it");
+  // Keys go only to the catalog's own Slack, not an entry of the same name
+  // pointing somewhere else.
+  const elsewhereSlack = { id: 'slack', title: 'Slack', prefix: 'slack', type: 'http', url: 'https://mcp.example.org/mcp', auth: { type: 'oauth', client: 'static' } };
+  sharedConfig(home, 'upstreams.json', [elsewhereSlack]);
+  await assert.rejects(hub.saveClient({ id: 'slack', clientId: '9.9', clientSecret: 'x' }), /no app of your own/);
+  assert.equal(row('slack')?.setup, undefined);
+});
+
+test('the built-in rules let Slack drafts through and ask before sending or scheduling', async () => {
+  const { loadConfig: loadConnectorConfig } = await import('../../src/connector-engine/src/config.ts');
+  const { decide } = await import('../../src/connector-engine/src/policy.ts');
+  const examplesDir = path.join(import.meta.dirname, '..', '..', 'src', 'connector-engine', 'config');
+  const { policy } = loadConnectorConfig({ configDir: tmpDir(), examplesDir });
+  const action = (toolName: string) => decide(policy, { agentId: 'thread-a', upstreamId: toolName.split('__')[0], toolName, args: {} }).action;
+  assert.equal(action('slack__slack_send_message_draft'), 'allow');
+  assert.equal(action('slack__slack_send_message'), 'ask');
+  assert.equal(action('slack__slack_schedule_message'), 'ask');
+  assert.equal(action('gmail__send_message'), 'ask');
+  assert.equal(action('slack__slack_search_public'), 'allow');
+});
+
 function sharedConfig(home: string, name: string, value: unknown) {
   const dir = path.join(home, 'secrets', 'shared-connectors', 'config');
   fs.mkdirSync(dir, { recursive: true });
@@ -1124,4 +1322,148 @@ test('Grok matches the installed gateway URL without relying on another provider
   assert.equal(grokGateway([file, project]), 'https://other.test/mcp');
   fs.appendFileSync(project, 'enabled = false\n');
   assert.equal(grokGateway([file, project]), undefined);
+});
+
+test('remote connector replies stop at the decoded byte limit and cancel the rest', { timeout: 10_000 }, async (t) => {
+  const { createServer } = await import('node:http');
+  const { gzipSync } = await import('node:zlib');
+  const { createGuardedFetch, scheduleResponseReconnect, withResponseBudget } = await import('../../src/connector-engine/src/ssrf.ts');
+  const fetchRemote = createGuardedFetch({ allowLoopback: true });
+  const closed = Promise.withResolvers<void>();
+  const server = createServer((req, res) => {
+    if (req.url === '/chunked') {
+      res.on('close', () => closed.resolve());
+      res.write('1234');
+      res.write('56789'); // No EOF. The reader has to stop without waiting for it.
+    } else if (req.url === '/compressed') {
+      const data = gzipSync('z'.repeat(100));
+      assert.ok(data.length < 32);
+      res.writeHead(200, { 'content-encoding': 'gzip', 'content-length': data.length });
+      res.end(data);
+    } else if (req.url === '/stream') {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write('data: {}\n\n');
+    } else {
+      res.end('1234');
+    }
+  });
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const url = 'http://127.0.0.1:' + address.port;
+  const readReply = async (path: string) => (await fetchRemote(url + path, { headers: { accept: 'text/event-stream' } })).text();
+  await assert.rejects(withResponseBudget('list', undefined, () => readReply('/chunked'), 8), /response limit/);
+  await closed.promise;
+  await withResponseBudget('call', undefined, async (signal) => {
+    const response = await fetchRemote(url + '/stream', { headers: { accept: 'text/event-stream' } });
+    await assert.rejects(response.text(), /response limit/);
+    assert.match(signal.reason.message, /response limit/);
+    assert.equal(scheduleResponseReconnect(() => assert.fail(), 0), undefined);
+  }, 8);
+  await assert.rejects(withResponseBudget('call', undefined, () => readReply('/compressed'), 32), /response limit/);
+  await withResponseBudget('list', undefined, async () => {
+    assert.equal(await (await fetchRemote(url + '/token')).text(), '1234');
+    assert.equal(await readReply('/first'), '1234');
+    assert.equal(await readReply('/next'), '1234');
+    await assert.rejects(readReply('/last'), /response limit/);
+  }, 8);
+  assert.equal(await readReply('/separate'), '1234');
+  const stop = new AbortController();
+  const response = await fetchRemote(url + '/stream', { signal: stop.signal });
+  assert.equal(response.url, url + '/stream');
+  assert.equal(response.headers.get('content-type'), 'text/event-stream');
+  const reader = response.body!.getReader();
+  assert.equal(new TextDecoder().decode((await reader.read()).value), 'data: {}\n\n');
+  stop.abort();
+  await assert.rejects(reader.read(), { name: 'AbortError' });
+});
+
+test('remote connector tool lists fit before either naming style is published', async () => {
+  const { assertToolListFits } = await import('../../src/connector-engine/src/upstreams.ts');
+  const tool = { name: 'example', inputSchema: { type: 'object' as const } };
+  assertToolListFits([tool]);
+  assertToolListFits(Array(1024).fill(tool));
+  const wide = { ...tool, _meta: { items: Array(100).fill(1) } };
+  assert.throws(() => assertToolListFits(Array(1024).fill(wide)), /too many entries/);
+  assertToolListFits([{ ...tool, name: 'n'.repeat(1024), title: 't'.repeat(1024), description: 'a'.repeat(65536) }]);
+  assert.throws(() => assertToolListFits([{ ...tool, annotations: { title: 't'.repeat(1025) } }]), /too long/);
+  assert.throws(() => assertToolListFits(Array(1025).fill(tool)), /too many tools/);
+  assert.throws(() => assertToolListFits([{ ...tool, description: 'a'.repeat(65537) }]), /too long/);
+  let nested = {};
+  for (let i = 0; i < 70; i++) nested = { value: nested };
+  assert.throws(() => assertToolListFits([{ ...tool, outputSchema: { type: 'object', properties: nested } }]), /too deep/);
+});
+
+test('remote connector SDK shares one budget across pages but starts calls fresh', { timeout: 10_000 }, async (t) => {
+  const { createServer } = await import('node:http');
+  const { makeLayout } = await import('../../src/connector-engine/src/layout.ts');
+  const { createGuardedFetch } = await import('../../src/connector-engine/src/ssrf.ts');
+  const { UpstreamConnection } = await import('../../src/connector-engine/src/upstreams.ts');
+  let rejectSecondPage = true;
+  let invalidMetadata = false;
+  let resumes = 0;
+  const server = createServer(async (req, res) => {
+    if (req.headers['last-event-id'] === 'pending') {
+      resumes++;
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'content-length': 12 * 1024 * 1024 + 1 });
+      res.flushHeaders();
+      return;
+    }
+    if (req.method !== 'POST') { res.writeHead(405).end(); return; }
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const { method, id, params } = JSON.parse(body);
+    if (id === undefined) { res.writeHead(202).end(); return; }
+    res.setHeader('content-type', 'application/json');
+    if (method === 'tools/call' && params?.arguments?.resume) {
+      res.setHeader('content-type', 'text/event-stream');
+      res.end('retry: 5\nid: pending\nevent: ping\ndata: {}\n\n');
+      return;
+    }
+    if (method === 'tools/call' && params?.arguments?.large) {
+      res.writeHead(200, { 'content-length': 12 * 1024 * 1024 + 1 });
+      res.flushHeaders();
+      return;
+    }
+    if (method === 'tools/list' && params?.cursor && rejectSecondPage) {
+      // It would fit as a first page. The reader must cancel at the headers.
+      res.writeHead(200, { 'content-length': 4 * 1024 * 1024 });
+      res.flushHeaders();
+      return;
+    }
+    const tool = { name: params?.cursor ?? 'first', inputSchema: { type: 'object' } };
+    const metadata = invalidMetadata ? { title: 'x'.repeat(1025), outputSchema: { type: 'object' } } : {};
+    const result = method === 'initialize'
+      ? { protocolVersion: '2025-11-25', capabilities: { tools: {} }, serverInfo: { name: 'example', version: '1' } }
+      : method === 'tools/list'
+        ? { tools: [{ ...tool, ...metadata }], ttlMs: 60_000, nextCursor: params?.cursor ? undefined : 'second' }
+        : { content: [{ type: 'text', text: 'ok' }] };
+    res.end(JSON.stringify({ jsonrpc: '2.0', id, result }));
+  });
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const url = 'http://127.0.0.1:' + address.port;
+  const remote = new UpstreamConnection(
+    { type: 'http', id: 'demo', url, prefix: 'demo', title: 'Demo', tags: [], enabled: true, auth: { type: 'none' } },
+    { layout: makeLayout({ root: tmpDir() }), publicUrl: url, fetch: createGuardedFetch({ allowLoopback: true }) },
+  );
+  t.after(() => remote.stop());
+  await remote.connect();
+  assert.match(remote.lastError ?? '', /response limit/);
+  assert.equal(remote.tools.length, 0);
+  rejectSecondPage = false;
+  await remote.connect();
+  assert.deepEqual(remote.tools.map((tool) => tool.name), ['demo__first', 'demo__second']);
+  invalidMetadata = true;
+  // Even while the previously accepted list is fresh, refreshes reach
+  // the service. The rejected schema must not change call validation.
+  await assert.rejects(remote['client']!.listTools(), /too long/);
+  assert.deepEqual(remote.toolsFor('_').map((tool) => tool.name), ['demo_first', 'demo_second']);
+  await assert.rejects(remote.callTool('second', { large: true }), /response limit/);
+  await assert.rejects(remote.callTool('second', { resume: true }), /response limit/);
+  assert.deepEqual((await remote.callTool('second', {})).content, [{ type: 'text', text: 'ok' }]);
+  assert.equal(resumes, 1);
 });

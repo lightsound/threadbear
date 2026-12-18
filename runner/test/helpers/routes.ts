@@ -14,13 +14,13 @@
 // steady as a unit test.
 import fs from 'node:fs';
 import path from 'node:path';
-import { makeHarness, tmpDir } from './fakes.ts';
+import { FakeAccounts, makeHarness, tick, tmpDir, withCodex } from './fakes.ts';
 import { call, load, memoryBackend } from './convex-memory.ts';
 import { ConvexSync } from '../../src/sync.ts';
 import { Relay } from '../../src/relay.ts';
 import { nullLogger } from '../../src/log.ts';
 import { isPlaceNote } from '../../src/place-notes.ts';
-import type { Ask, ImageRef, LabReviewLedger } from '../../src/protocol.ts';
+import type { Ask, ImageRef, LabReviewLedger, LooseEnd } from '../../src/protocol.ts';
 import type { Post, Upload } from '../../src/sync.ts';
 
 const OWNER = 'owner-key';
@@ -80,6 +80,8 @@ export type Play = {
   proposePlan(text: string): void;
   /** Turns on the done card's loose ends, with a check-in booked for this thread. */
   looseEnds(checkIn: { title: string; at: string }): void;
+  /** The done card's check also finds this (an open PR it pushed, which needs git and GitHub to find for real). */
+  openPr(end: LooseEnd): void;
   /** A review by another lab has given this ledger's findings to the
    * agent (runner/lab-review.ts), so the next end_turn answers them. */
   reviewed(ledger: LabReviewLedger): void;
@@ -94,6 +96,7 @@ export type Play = {
   stopForHandover(): Promise<void>;
   /** The thread's login ran out and the runner moved it to another (runner/pools.ts moveLogin). */
   loginMoved(): void;
+  loseCodexLogin(): Promise<void>;
   /** The thread's folder was deleted, so it moves to the default folder (runner.ts leaveMissingFolder). */
   folderDeleted(): void;
   /** The email watcher passes the idle thread an email (runner/mail.ts passMail), which holds it back until Alex writes (runner/outside.ts). */
@@ -191,7 +194,7 @@ export async function threeWays(play: (p: Play) => void | Promise<void>) {
   };
   const views = { here: here(), relay: await viaRelay(), phone: await viaPhone() };
   await sync.stop();
-  return { views, refused, backend: b, threadId: id, runnerId: RUNNER, relay, relayEvents };
+  return { views, refused, backend: b, threadId: id, runnerId: RUNNER, relay, relayEvents, runner: h.runner };
 }
 
 // Without a subscriber of its own a ConvexSync opens a real Convex client for its url, and
@@ -207,9 +210,12 @@ const NO_SUBSCRIBER = { subscribe: () => () => undefined, close: () => undefined
  * in-memory backend here, or a real one (scripts/parity-seed.ts). Returns
  * the threads' ids in order; the caller stops `sync`.
  */
-export async function playInto(post: Post, runner: { key: string; runnerId: string; name: string }, plays: ((p: Play) => void | Promise<void>)[], upload: Upload = async () => 'st') {
-  const h = makeHarness();
-  const sync = new ConvexSync({ config: { enabled: true, url: 'https://x.convex.cloud', name: runner.name, runnerId: runner.runnerId }, key: runner.key, home: h.cfg.home, runner: h.runner, version: '0.1.0+test', release: 'rel1', startedAt: '2026-10-27T00:00:00.000Z', clock: h.clock, log: nullLogger, post, upload, subscriber: NO_SUBSCRIBER } as never);
+// `extra`: more of the sync's deps (a test's own subscriber, commands), given the harness.
+export async function playInto(post: Post, runner: { key: string; runnerId: string; name: string }, plays: ((p: Play) => void | Promise<void>)[], upload: Upload = async () => 'st', extra?: (h: ReturnType<typeof makeHarness>) => Record<string, unknown>) {
+  const accounts = new FakeAccounts(withCodex());
+  const h = makeHarness(tmpDir(), {}, { accounts });
+  h.runner.ownName = runner.name;
+  const sync = new ConvexSync({ config: { enabled: true, url: 'https://x.convex.cloud', name: runner.name, runnerId: runner.runnerId }, key: runner.key, home: h.cfg.home, runner: h.runner, version: '0.1.0+test', release: 'rel1', startedAt: '2026-10-27T00:00:00.000Z', clock: h.clock, log: nullLogger, post, upload, subscriber: NO_SUBSCRIBER, ...extra?.(h) } as never);
   const ids: string[] = [];
   // Proposals in global/RULES.md, as the vault would list them (proposeRule).
   const rules = new Map<string, string>();
@@ -271,6 +277,16 @@ export async function playInto(post: Post, runner: { key: string; runnerId: stri
         h.adapter.last.sink.exited(new Error(error), unread);
       },
       stopForHandover: () => h.runner.stopThreadForHandover(h.runner.mustGet(thread.id)),
+      loseCodexLogin: async () => {
+        h.runner.update({ threadId: thread.id, accountId: 'codex-main' });
+        const before = accounts.base;
+        accounts.base = before.filter((a) => a.id !== 'codex-main');
+        h.runner.rescanAccounts();
+        h.runner.send(thread.id, 'Continue', [], { origin: 'phone' });
+        await tick();
+        accounts.base = before;
+        h.runner.rescanAccounts();
+      },
       loginMoved: () => {
         const st = h.runner.threads.get(thread.id)!;
         h.runner.moveLogin(st, { id: 'claude-1', title: 'alex@example.org', provider: 'claude' } as never, 'alex@example.net hit its 5-hour limit, back at 11:30 am');
@@ -316,6 +332,14 @@ export async function playInto(post: Post, runner: { key: string; runnerId: stri
         const mine = thread.id;
         const others = h.runner.schedulesFor;
         h.runner.schedulesFor = (t) => (t === mine ? [{ id: `s-${mine}`, title: checkIn.title, text: '', whenText: '', paused: false, createdAt: '', updatedAt: '', runs: 0, threadId: t, nextRunAt: checkIn.at }] : (others?.(t) ?? []));
+      },
+      openPr: (end) => {
+        const mine = thread.id;
+        const gather = h.runner.gatherLooseEnds;
+        h.runner.gatherLooseEnds = async function (st) {
+          const ends = await gather.call(this, st);
+          return st.rec.id === mine ? [end, ...ends] : ends;
+        };
       },
     });
   }

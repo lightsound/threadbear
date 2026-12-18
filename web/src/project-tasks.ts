@@ -27,10 +27,16 @@ export type ProjectTask = {
   threadIds: string[];
   order: number;
   rev: number;
+  priority?: 'urgent' | 'high' | 'medium' | 'low';
+  due?: string;
+  // Who added it.
+  by?: 'you' | 'agent' | 'librarian';
+  createdAt?: string;
+  updatedAt?: string;
 };
 
 export type Status = 'needsYou' | 'doing' | 'waiting' | 'todo' | 'upNext' | 'backlog' | 'done' | 'dropped';
-const STATUS_ORDER: Status[] = ['needsYou', 'doing', 'waiting', 'upNext', 'todo', 'backlog', 'done', 'dropped'];
+export const STATUS_ORDER: Status[] = ['needsYou', 'doing', 'waiting', 'upNext', 'todo', 'backlog', 'done', 'dropped'];
 
 export const HEADINGS: Record<Status, string> = {
   needsYou: 'Needs you',

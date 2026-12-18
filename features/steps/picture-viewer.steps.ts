@@ -3,6 +3,23 @@ import assert from 'node:assert/strict';
 import { sleep } from '../support/driver.ts';
 import type { ThreadbearWorld } from '../support/world.ts';
 
+When('a reply with two separate screenshots streams in', async function (this: ThreadbearWorld) {
+  const media = new URL('../../mock-runner/fixtures/demo-upload-resume/media/', import.meta.url);
+  const text = `![Progress](${media}progress-after.png)\n\n![Timings](${media}upload-times.png)`;
+  const threadId = (await this.app.dump()).selection?.id;
+  await this.app.do({ cmd: 'mock', method: 'stream', params: { threadId, text, hz: 60 } });
+  await this.until('the finished reply', d => d.transcript.rows.some(r => r.kind === 'footer' && r.turn === 'turn_stream'));
+});
+
+When('I click the second screenshot in the reply', async function (this: ThreadbearWorld) {
+  const tip = 'Enlarge upload-times.png';
+  await this.until('the second screenshot on screen', async () => {
+    const labels = JSON.parse(await this.app.do({ cmd: 'labels' })) as { label: string }[];
+    return labels.some(l => l.label === tip);
+  });
+  await this.app.do({ cmd: 'click', tip });
+});
+
 When('I click picture {int} of the row of {int} pictures', async function (this: ThreadbearWorld, number: number, count: number) {
   await this.until('a row of pictures', (d) => d.transcript.rows.some((r) => r.kind === 'images' || r.kind === 'user'));
   await sleep(300);

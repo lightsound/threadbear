@@ -16,6 +16,7 @@ pub(super) enum Logo {
     Gmail,
     Calendar,
     MessageBear,
+    Slack,
 }
 
 pub(super) fn service_logo(service: &ConnectorService) -> Option<Logo> {
@@ -30,6 +31,7 @@ pub(super) fn service_logo(service: &ConnectorService) -> Option<Logo> {
             "gmail" => Some(Logo::Gmail),
             "google calendar" | "gcal" => Some(Logo::Calendar),
             "messagebear" => Some(Logo::MessageBear),
+            "slack" => Some(Logo::Slack),
             _ => None,
         })
 }
@@ -57,6 +59,7 @@ pub(super) fn logo(service: &ConnectorService) -> AnyElement {
         Some(Logo::Gmail) => asset!("google-gmail.svg", Svg),
         Some(Logo::Calendar) => asset!("calendar.png", Png),
         Some(Logo::MessageBear) => asset!("messagebear-icon.png", Png),
+        Some(Logo::Slack) => asset!("slack-icon.svg", Svg),
         None => {
             return crate::icons::symbol("powerplug")
                 .with_size(px(18.))

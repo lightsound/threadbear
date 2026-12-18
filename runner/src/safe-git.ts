@@ -136,7 +136,7 @@ export function untrustedGitSync(dir: string, args: readonly string[]): string {
 //   owner's own, and it doesn't lazy fetch (GIT_NO_LAZY_FETCH).
 // Every name above comes from a listing of the repo's config, so the
 // command must read that same config: a process that can write the repo
-// (an Ask thread's sandboxed shell) adding `filter.<new>.clean` or a
+// (an Ask thread's shell) adding `filter.<new>.clean` or a
 // `hook.<new>.*` between the listing and the command had git run it as
 // the owner (Daybreak 228, 5 Dec 2026). So in a repository the listing and
 // the command both read a private copy (snapshotGit, below), and only
@@ -880,13 +880,18 @@ const SNAPSHOT_CAP = 16 * 1024 * 1024;
 // list and prune name the main worktree by its git folder; clone and init
 // make a repository rather than use one.
 function snapshotted(sub: string, rest: readonly string[]): boolean {
-  if (process.platform === 'win32') return false; // no Ask/Auto shell sandbox there (adapter.ts, Daybreak 195)
+  // Not on Windows, where it was left out when restricted shells there had
+  // no sandbox (Daybreak 195). On a Mac and Linux it stays now that they
+  // have none either (Mike, 17 Dec 2026): a shell has to reach into the
+  // runner's own folder for the copy, which Auto's rules forbid, rather
+  // than the repo it works in.
+  if (process.platform === 'win32') return false;
   if (['rev-parse', 'config', 'clone', 'init'].includes(sub)) return false;
   return !(sub === 'worktree' && ['list', 'prune'].includes(rest[0] ?? ''));
 }
 // The runner's data dir, as main.ts names it (the one secrets-guard.ts
 // keeps threads from writing); else as config.ts would find it. Never the
-// temp folder, which a thread's sandbox can write.
+// temp folder, which any thread can write.
 // And how it tells one of its secrets (fsutil.ts isRunnerSecret), which
 // this file, also run on its own (format-replay.ts), doesn't import.
 let snapshotHome: string | undefined;
@@ -908,7 +913,7 @@ function snapshotRoot(): string {
 }
 // A regular file's bytes, or undefined when there's none (or it isn't one:
 // a fifo would hang git as it would this, and a link isn't followed). Opened
-// without waiting. The copy is somewhere a thread's sandbox may read, so
+// without waiting. The copy is somewhere a thread's shell may read, so
 // never one of the runner's secrets, whatever name it has here (Codex's
 // third review).
 function fileBytes(file: string, own = false, cap = SNAPSHOT_CAP): Buffer | undefined {

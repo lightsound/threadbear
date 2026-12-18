@@ -312,6 +312,7 @@ export function buildThreadbearTools(
     memory?: () => MemoryToolControl | undefined;
     // Project tasks (project-tasks-store.ts), offered while that experiment is on.
     tasks?: () => TaskControl | undefined;
+    multiReview?: boolean;
   } = {},
 ) {
   const codex = opts.provider === 'codex';
@@ -530,7 +531,9 @@ export function buildThreadbearTools(
     }
     if (!live.length) return undefined;
     markNoted('project', events);
-    return projectStepNudge(live, unansweredItems(await recentEvents(), next ?? []));
+    // A task offer the user ticked was answered there, with no message.
+    const tasks = opts.tasks?.();
+    return projectStepNudge(live, unansweredItems(await recentEvents(), next ?? []).filter((item) => !tasks?.offerSaved?.(selfId, item)));
   };
 
   // The threads this one sent a message to here, and its last seq then, for the
@@ -980,12 +983,14 @@ export function buildThreadbearTools(
   const reviewTools = [
     tool(
       'show_options',
-      'Shows visual or audible options (images, videos, sounds or HTML mockups) on the comparison canvas. Word options (names, plans, approaches, shortlists) go in your reply. HTML starts as a snapshot; Interact runs a single self-contained offline file, including buttons, tabs, toggles and local state, in the sealed live-pages runtime. Put other screens or states in shots, never separate options. Users can pick several or none, mark pictures and reply. Returns promptly with a review ID; finish your turn and their answer arrives later. Reference options cannot be picked.',
+      (opts.multiReview ? 'For related decisions use ONE review. Set question (tab name) on every option, ids unique across tabs, suggested:true for one per tab instead of recommended. One pick per tab, one reply. ' : 'Users can pick several or none. ') +
+      'Compare pictures, clips, sounds or offline HTML. Word choices go in your reply. Put other states of one option in shots. Users can mark pictures and reply. Returns a review ID. Finish your turn, the answer arrives later.',
       {
         title: z.string().min(1).max(200).describe('What the user is reviewing.'),
         note: z.string().max(4000).optional().describe('A short lead, markdown: **bold** what matters.'),
         recommended: z.string().max(200).optional().describe('Id of the option you would pick (why goes in its note).'),
         options: z.array(z.object({
+          ...(opts.multiReview ? { question: z.string().min(1).max(60).optional(), suggested: z.boolean().optional() } : {}),
           id: z.string().min(1).max(200).describe('Stable option ID, such as A or B.'),
           title: z.string().min(1).max(200),
           path: z.string().min(1).optional().describe('Image, video (MP4, MOV), sound (MP3, M4A, WAV) or HTML page path, absolute or relative to this thread\u2019s folder; videos and sounds play. HTML stays a snapshot until Interact on the canvas: use a single self-contained offline file with buttons, tabs, toggles or local state; no network, dialogs, navigation, popups or printing. Or give shots.'),
@@ -1005,6 +1010,7 @@ export function buildThreadbearTools(
         if (!control.createReview) throw new Error('This runner does not support image reviews yet.');
         // Marks are checked by the runner (reviews.ts agentMarks).
         const { review } = await control.createReview(selfId, input as Parameters<Runner['createReview']>[1]);
+        if (review.options.some(o => o.question)) return `Review ${review.id}: ${review.title}. Link review:${review.id} from one end_turn ask. Do not repeat the options as answer buttons. Wait for one reply across tabs.${oversizeShotsNote(review)}`;
         return `Review ${review.id}: ${review.title} (${review.options.length} options). The user can compare them and send their picks and a reply. You can finish this turn; their reply will arrive as a later message. To open it from an end_turn ask, link to review:${review.id}.${REVIEW_NOTE}${oversizeShotsNote(review)}`;
       }),
     ),
@@ -1896,7 +1902,7 @@ export function buildThreadbearTools(
     .array(z.string())
     .max(3)
     .optional()
-    .describe('With needs "nothing": up to 3 worthwhile follow-ups in the user\'s voice (8 to 15 words, self-contained). Omit if none, or pass [] to clear carried-over follow-ups.');
+    .describe('With needs "nothing": up to 3 follow-ups in the user\'s voice (8 to 15 words). [] clears carried-over items. Link a PR, thread or task it names: it shows as a chip.');
   const nextPickArg = z
     .enum(['any', 'one'])
     .optional()
@@ -2321,6 +2327,9 @@ export function buildThreadbearTools(
       return [];
     }
   };
+  // Tasks aren't questions on the Tasks page
+  // (docs/protocol/task-workspace.md, "Who adds what").
+  const NOT_A_TASK = "a question isn't a task. Ask the user in end_turn if it's theirs to answer now. If it needs work to answer, add a subtask for that work with the question in details. Otherwise keep it as a comment on the task it's about, or a note on the project (update_project).";
   const ownerArg = z.string().describe('"you" only if the user must do it themselves (sign in, pay, decide); work they ask for is "agent". Or a person\'s name.');
   const ownerOf = (o: string | null | undefined): TaskOwner | null | undefined => (o === undefined || o === null ? o : o === 'you' || o === 'agent' ? { kind: o } : { kind: 'person', name: o });
   const optionsArg = z.array(z.object({ label: z.string(), does: z.string().optional() })).describe("A question's choices.");
@@ -2412,6 +2421,7 @@ export function buildThreadbearTools(
               if (!given(a.parent) && !quotesUser(a.asked, said)) {
                 throw new Error(`"${a.title}": a new top-level task is the user's to add. Offer it in end_turn.next (they save it with one click) or nest it under an existing task with parent. Only when the user asked this turn to track it, quote their words in asked. Nothing was changed.`);
               }
+              if (a.type === 'question') throw new Error(`"${a.title}": ${NOT_A_TASK} Nothing was changed.`);
               if (given(a.parent) && !a.details?.trim()) throw new Error(`"${a.title}": a subtask needs details, one line on why it matters to its parent. Nothing was changed.`);
             }
             for (const e of edit ?? []) {
@@ -2421,6 +2431,7 @@ export function buildThreadbearTools(
               if (!id && (e.state === 'done' || e.state === 'dropped')) throw new Error(`A task added in this call can't be ${e.state} in the same call: finished work goes in your reply. Nothing was changed.`);
               if (id && e.state === 'dropped' && parents.has(id)) throw new Error("Dropping a task drops the subtask this call adds beneath it. Nothing was changed.");
               if (e.parent === null) throw new Error("Moving a subtask to the top level is the user's to do. Nothing was changed.");
+              if (e.type === 'question' && (!id || (await taskStore.find(id))?.type !== 'question')) throw new Error(`${e.task}: ${NOT_A_TASK} Nothing was changed.`);
             }
             const lines: string[] = [];
             for (const a of add ?? []) {
@@ -3163,13 +3174,13 @@ export function serverInstructions(selfId: string, o: { one: boolean; bulletRepl
   );
 }
 
-export function threadbearMcpServer(control: ThreadControl, selfId: string, schedules?: ScheduleControl, projects?: ProjectControl, appRestarts?: AppRestartControl, bulletReplies: () => boolean = () => true, oneReply: () => boolean = () => false, gateway?: () => string | undefined, gatewayHealth?: (shared?: boolean) => Promise<ConnectorService[] | undefined>, remote?: () => RemoteControl | undefined, memory?: () => MemoryToolControl | undefined, tasks?: () => TaskControl | undefined): McpSdkServerConfigWithInstance {
+export function threadbearMcpServer(control: ThreadControl, selfId: string, schedules?: ScheduleControl, projects?: ProjectControl, appRestarts?: AppRestartControl, bulletReplies: () => boolean = () => true, oneReply: () => boolean = () => false, gateway?: () => string | undefined, gatewayHealth?: (shared?: boolean) => Promise<ConnectorService[] | undefined>, remote?: () => RemoteControl | undefined, memory?: () => MemoryToolControl | undefined, tasks?: () => TaskControl | undefined, multiReview = false): McpSdkServerConfigWithInstance {
   const one = oneReply();
   const server = createSdkMcpServer({
     name: SERVER_NAME,
     version: RUNNER_VERSION,
     instructions: serverInstructions(selfId, { one, bulletReplies: bulletReplies(), projects: Boolean(projects) }),
-    tools: buildThreadbearTools(control, selfId, Date.now, schedules, projects, appRestarts, { bulletReplies, oneReply: () => one, gateway, gatewayHealth, remote, memory, tasks }),
+    tools: buildThreadbearTools(control, selfId, Date.now, schedules, projects, appRestarts, { bulletReplies, oneReply: () => one, gateway, gatewayHealth, remote, memory, tasks, multiReview }),
   });
   server.tools = [...ALWAYS_ASK_TOOLS].map((name) => ({ name: name.split('__').at(-1)!, permission_policy: 'always_ask' as const }));
   return server;

@@ -229,9 +229,11 @@ function run(
       clearInterval(expireTimer);
       // New /mcp requests get a 503, held calls answer now with their
       // approval id (so the agent can still await it after the restart),
-      // and other running calls get a moment to finish.
+      // long polls (wait_for_mail) as if their wait ran out, and other
+      // running calls get a moment to finish.
       closing = true;
       approvals.release();
+      gateway.stopLongPolls();
       await gateway.drain(options.drainMs ?? DRAIN_MS);
       // Let the last responses reach the wire before connections are cut.
       await new Promise((resolve) => setTimeout(resolve, 100));

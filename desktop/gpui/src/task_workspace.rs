@@ -1,4 +1,6 @@
 //! The Tasks experiment. All views share the project drawer and its revisioned writes.
+mod list;
+
 use crate::app::Threadbear;
 use crate::highlights::{tipped, tipped_as};
 use crate::project_tasks::{status_icon, TaskMenuAction};
@@ -647,7 +649,6 @@ impl Threadbear {
         line: &Line,
         section: &str,
         sort: TaskSort,
-        by_status: bool,
         fold: Fold,
         cx: &Context<Self>,
     ) -> AnyElement {
@@ -659,31 +660,18 @@ impl Threadbear {
             .as_ref()
             .is_some_and(|(_, id)| id == &task.id);
         let hover = style::hover_fill(cx);
-        let note = task
-            .details
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .and_then(|s| s.lines().next());
-        let mut secondary = Vec::new();
-        if fold.depth > 0 {
-            // Under its parent: where it stands, and why an agent added it.
-            secondary.push(task.workspace_group(status).to_owned());
-            if let Some(note) = note {
-                let why = note.strip_prefix("Why:").map_or(note, str::trim);
-                let why: String = why.chars().take(128).collect();
-                secondary.push(if task.by.as_deref().is_some_and(|by| by != "you") {
-                    format!("Why: {why}")
-                } else {
-                    why
-                });
-            }
-        } else {
-            secondary.push(self.task_projects_label(task));
-            // Under a status heading or in its column, the heading says it.
-            if !by_status {
-                secondary.push(task.workspace_group(status).to_owned());
-            }
+        let title = div()
+            .text_size(px(style::size::WORK))
+            .font_weight(FontWeight::MEDIUM)
+            .when(task.state.closed(), |el| {
+                el.text_color(style::secondary_text(cx))
+            })
+            .when(task.state.closed() && fold.depth > 0, |el| {
+                el.line_through()
+            })
+            .child(task.title.clone());
+        let content = if board {
+            let mut secondary = vec![self.task_projects_label(task)];
             if !task.tags.is_empty() {
                 secondary.push(task.tags.join(", "));
             }
@@ -693,12 +681,38 @@ impl Threadbear {
                 .and_then(|id| self.task_for(&task.project_id, id))
             {
                 secondary.push(format!("Subtask of {}", parent.title));
-            } else if let Some(note) = note {
+            } else if let Some(note) = task
+                .details
+                .as_deref()
+                .and_then(|s| s.trim().lines().next())
+            {
                 secondary.push(note.chars().take(128).collect());
             }
-        }
-        let when = task_view::when(task, sort, crate::now_ms());
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(px(3.))
+                .child(title)
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(style::size::DETAIL))
+                        .text_color(style::secondary_text(cx))
+                        .child(secondary.join(" · ")),
+                )
+                .into_any_element()
+        } else {
+            self.render_list_content(line, title, cx)
+        };
+        // The list already shows the due date beside the project.
+        let time_sort = if !board && sort == TaskSort::Due {
+            TaskSort::Added
+        } else {
+            sort
+        };
+        let when = task_view::when(task, time_sort, crate::now_ms());
         let id = task.id.clone();
+        let (menu_pid, menu_id) = (task.project_id.clone(), task.id.clone());
         let faint = |symbol: &'static str, text: String| {
             h_flex()
                 .flex_none()
@@ -773,53 +787,57 @@ impl Threadbear {
             .when(selected, |el| el.bg(style::sidebar_selected(cx)))
             .hover(move |s| s.bg(hover))
             .children(arrow)
-            .child(status_icon(status, cx))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(3.))
-                    .child(
-                        div()
-                            .text_size(px(style::size::WORK))
-                            .font_weight(FontWeight::MEDIUM)
-                            .when(task.state.closed(), |el| {
-                                el.text_color(style::secondary_text(cx))
-                            })
-                            .when(task.state.closed() && fold.depth > 0, |el| {
-                                el.line_through()
-                            })
-                            .when(!board, |el| el.truncate())
-                            .child(task.title.clone()),
-                    )
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(style::size::DETAIL))
-                            .text_color(style::secondary_text(cx))
-                            .child(secondary.join(" · ")),
-                    ),
-            );
+            .when(!board, |row| {
+                row.min_h(px(45.))
+                    .child(list::render_priority(task.priority, cx))
+            })
+            .child(tipped_as(
+                div()
+                    .id("status")
+                    .flex_none()
+                    .child(status_icon(status, cx)),
+                task.workspace_group(status).to_owned(),
+                Role::Image,
+            ))
+            .child(content);
+        let mut end = h_flex()
+            .flex_none()
+            .gap(px(10.))
+            .justify_end()
+            .when(!board, |end| {
+                let extra = if line.subtasks.is_some() {
+                    list::SUBTASK_WIDTH
+                } else {
+                    0.
+                };
+                end.min_w(px(56. + extra))
+            });
         if let Some((done, total)) = line.subtasks {
-            row = row.child(faint("arrow.turn.down.right", format!("{done} of {total}")));
+            end = end.child(faint("arrow.turn.down.right", format!("{done} of {total}")));
         }
         if !task.thread_ids.is_empty() {
-            row = row.child(faint("bubble.left", task.thread_ids.len().to_string()));
+            end = end.child(faint("bubble.left", task.thread_ids.len().to_string()));
         }
-        tipped(
-            row.child(
+        row = row.child(
+            end.child(
                 div()
                     .flex_none()
                     .text_size(px(style::size::SMALL))
                     .text_color(style::secondary_text(cx))
                     .child(when),
             ),
-            format!("Open task {}", task.title),
-        )
-        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-            this.open_workspace_task(&id, window, cx)
-        }))
-        .into_any_element()
+        );
+        tipped(row, format!("Open task {}", task.title))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.open_workspace_task(&id, window, cx)
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    this.open_task_row_menu(&menu_pid, &menu_id, ev.position, window, cx);
+                }),
+            )
+            .into_any_element()
     }
 
     /// The one dim line a task's quiet subtasks sink into: agent subtasks
@@ -885,14 +903,13 @@ impl Threadbear {
         lines: &[Line],
         all: &[(&ProjectTask, Status)],
         section: &str,
-        (sort, by_status, show): (TaskSort, bool, Show),
+        (sort, show): (TaskSort, Show),
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
         // Columns hold cards, which don't unfold.
         if self.tasks.page.board {
-            let card = |line: &Line| {
-                self.render_workspace_task(line, section, sort, by_status, Fold::default(), cx)
-            };
+            let card =
+                |line: &Line| self.render_workspace_task(line, section, sort, Fold::default(), cx);
             return lines.iter().map(card).collect();
         }
         // `levels[n]` is what's gathered so far at depth n.
@@ -933,7 +950,7 @@ impl Threadbear {
                     };
                     (
                         depth,
-                        self.render_workspace_task(&line, section, sort, by_status, fold, cx),
+                        self.render_workspace_task(&line, section, sort, fold, cx),
                     )
                 }
                 Row::Quiet {
@@ -1094,6 +1111,13 @@ impl Threadbear {
             task_view::counts(&here, crate::now_ms())
         };
         let band = self.render_tasks_band(counts, cx);
+        // A drop from a row's menu or the drawer, on any project, can be put
+        // back from here as on a project's own page.
+        let undo = self
+            .tasks
+            .last_undo
+            .clone()
+            .map(|undo| self.render_page_task_undo(&undo, cx));
         let tools = self.render_task_tools(cx);
         let all: Vec<_> = self
             .tasks
@@ -1129,7 +1153,6 @@ impl Threadbear {
                     .unwrap_or(BOARD_ORDER.len())
             });
         }
-        let by_status = group == TaskGroup::Status;
         let mut rows = if board {
             h_flex().items_start().gap(px(14.))
         } else {
@@ -1199,7 +1222,7 @@ impl Threadbear {
                     &section.lines,
                     &all,
                     &section.key,
-                    (sort, by_status, show),
+                    (sort, show),
                     cx,
                 ));
             }
@@ -1249,6 +1272,7 @@ impl Threadbear {
                     .when(board, |el| el.overflow_x_scroll())
                     .px(px(16.))
                     .pb(px(16.))
+                    .children(undo)
                     .children(ready)
                     .child(rows)
                     .children(closed),
@@ -1281,27 +1305,7 @@ impl Threadbear {
             let Some(task) = this.task_for(&pid, &id) else {
                 return;
             };
-            let rows = this
-                .projects
-                .list
-                .iter()
-                .filter(|p| !p.archived || task.memberships().contains(&p.id))
-                .map(|p| {
-                    MenuRow::item(
-                        p.title.clone(),
-                        if task.memberships().contains(&p.id) {
-                            "checkmark"
-                        } else {
-                            "folder"
-                        },
-                        MenuAction::ProjectTask(TaskMenuAction::ToggleProject {
-                            project_id: pid.clone(),
-                            task_id: id.clone(),
-                            member: p.id.clone(),
-                        }),
-                    )
-                })
-                .collect();
+            let rows = this.task_membership_rows(&task);
             this.open_menu(None, rows, ev.position(), false, window, cx);
         }))
         .into_any_element()

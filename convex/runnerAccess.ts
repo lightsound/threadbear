@@ -273,6 +273,7 @@ export const ACCESS: Record<string, Access> = {
   projectTasks: 'own',
   taskActivity: 'own',
   putProjectTasks: 'own',
+  deleteProjectTasks: 'own',
   threadIndexSince: 'owner',
   otherRunnersThreads: 'owner',
   addRunnerKey: 'owner',

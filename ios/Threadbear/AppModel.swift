@@ -1280,7 +1280,7 @@ final class AppModel {
             // -ThreadbearOffline: the Mac's been asleep for hours, so messages wait, and a3 has two waiting.
             let offline = args.contains("-ThreadbearOffline")
             // -ThreadbearManyThreads: and a long inbox, a few more running and starred, to scroll.
-            let fake = FakeBackend(runnerOnline: !offline, listDelay: args.contains("-ThreadbearSlowLoad") ? .seconds(6) : .zero, pictures: args.contains("-ThreadbearPictures"), long: args.contains("-ThreadbearLong"), secret: args.contains("-ThreadbearSecret"), diagrams: args.contains("-ThreadbearDiagrams"), code: args.contains("-ThreadbearCode"), runners: args.contains("-ThreadbearRunners"), queued: offline, many: args.contains("-ThreadbearManyThreads"), loginMoved: args.contains("-ThreadbearLoginNote"))
+            let fake = FakeBackend(runnerOnline: !offline, listDelay: args.contains("-ThreadbearSlowLoad") ? .seconds(6) : .zero, pictures: args.contains("-ThreadbearPictures"), long: args.contains("-ThreadbearLong"), secret: args.contains("-ThreadbearSecret"), diagrams: args.contains("-ThreadbearDiagrams"), code: args.contains("-ThreadbearCode"), runners: args.contains("-ThreadbearRunners"), queued: offline, many: args.contains("-ThreadbearManyThreads"), loginMoved: args.contains("-ThreadbearLoginNote"), tasks: args.contains("-ThreadbearTasks") || args.contains("-ThreadbearTaskWorkspace"))
             // -ThreadbearSlowStart: a new thread takes a minute to start, so its Starting row stays.
             if args.contains("-ThreadbearSlowStart") { fake.startDelay = .seconds(60) }
             // -ThreadbearShortInbox: one thread in the inbox, one running, one of each put away.
@@ -1443,6 +1443,8 @@ final class AppModel {
         case .snooze, .snoozeUntilRestart: return hibernate(threadId, change)
         case let .rename(title): return rename(threadId, to: title)
         case let .settings(settings): return updateSettings(threadId: threadId, change: settings)
+        case let .trackOffer(row): return tickDoneTask(threadId, DoneTaskTick(.offer(row), on: true))
+        case let .taskClosing(taskId, on): return tickDoneTask(threadId, DoneTaskTick(.close(taskId: taskId), on: on))
         }
         // Brought back: an archive of it from here that's done but not yet let go mustn't hide it.
         if case .unarchive = change {
@@ -1471,6 +1473,28 @@ final class AppModel {
             self?.said(state, failing: "The runner couldn't \(verb) that thread.")
         }
         if started { UISelectionFeedbackGenerator().selectionChanged() }
+    }
+
+    /// A tick on the done card's Tasks strip (docs/protocol/task-workspace.md,
+    /// "On the phone and the website"): shown at once (`doneTaskTick`), one at
+    /// a time, and back as it was with why if the runner refuses it.
+    func tickDoneTask(_ threadId: String, _ tick: DoneTaskTick) {
+        let started = commands.start(.doneTask(threadId), value: tick.value, send: { try await $0.update(threadId: threadId, change: tick.change) }) { [weak self] state in
+            self?.said(state, failing: "The Mac couldn't change that task.")
+        }
+        if started { UISelectionFeedbackGenerator().selectionChanged() }
+    }
+
+    /// The Tasks strip tick on its way for a thread, if any.
+    func doneTaskTick(_ threadId: String) -> DoneTaskTick? {
+        let key = CommandKey.doneTask(threadId)
+        guard commands[key].holdsChange else { return nil }
+        return commands.value(key).flatMap(DoneTaskTick.init(value:))
+    }
+
+    /// Whether a Tasks strip tick is still to be answered: the strip takes no more taps till then.
+    func doneTaskBusy(_ threadId: String) -> Bool {
+        commands[.doneTask(threadId)].locked
     }
 
     /// Shares a thread by link, stops sharing it, or gives it a new link: the

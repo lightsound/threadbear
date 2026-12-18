@@ -56,6 +56,7 @@ export const GATED_READS: ReadonlySet<string> = new Set([
   'upstream.status',
   'clis.list',
   'connectors.status',
+  'connectors.serviceStatus',
   'plugins.list',
   'usage.stats',
   'media.import',
@@ -212,6 +213,10 @@ export class CallerGate {
       throw new RpcError(ErrorCode.notAllowed, "Approving or dismissing Memory Vault rule proposals is the user's to do from the Memory panel in the app.");
     }
     if (method === 'connectors.configure' || method === 'connectors.shared') throw new RpcError(ErrorCode.notAllowed, 'Manage shared connections from Settings › Connectors.');
+    // A service's own app keys, from a setup thread's ask_secret answers
+    // (shared-connectors.ts saveClient): the runner says it's a thread's
+    // call, so no thread can swap the app behind a signed-in service.
+    if (method === 'connectors.saveClient') p = { ...p, byThread: threadId };
     // Adding, trusting, enabling, reloading or removing Agent Plugins runs
     // MCP servers and links skills across harnesses: strictly the user's click
     // in Settings > Plugins, Full access or not.
@@ -346,6 +351,12 @@ export class CallerGate {
       }
       case 'threads.land': {
         if (str(p, 'threadId') !== threadId) throw needs("landing another thread's worktree"); // mutate: skip(early-exit) another thread's landing was refused above, for every caller, before the reads
+        return p;
+      }
+      // Auto may: the runner takes keys only from ask_secret's answers, for
+      // a built-in service that needs its own app (shared-connectors.ts).
+      case 'connectors.saveClient': {
+        if (caller.mode !== 'auto') throw needs("saving a connection's app keys");
         return p;
       }
       case 'schedules.create':

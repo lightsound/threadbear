@@ -408,6 +408,23 @@ fn testLooseEndsGoOnTheirOwnDoneCard() {
             .as_deref(),
         Some("b")
     );
+    // An unmerged PR's chip, when the runner says it; an odd one is the words.
+    let pr = LooseEnds::decode(&json!({"seq": 1, "ends": [
+        {"kind": "unmerged", "text": "PR #59 in csd isn't merged", "url": "https://github.com/o/csd/pull/59", "label": "csd #59", "after": "isn't merged"},
+        {"kind": "unmerged", "text": "PR #3 in x isn't merged", "url": "https://example.com/pull/3", "label": "x #3"},
+        {"kind": "unmerged", "text": "PR #4 in y isn't merged", "url": 4, "label": "y #4"}
+    ]}))
+    .expect("loose ends");
+    assert_eq!(pr.ends.len(), 3, "each still a line");
+    assert_eq!(
+        pr.ends[0].pr,
+        Some(LooseEndPr {
+            url: "https://github.com/o/csd/pull/59".into(),
+            label: "csd #59".into(),
+            after: "isn't merged".into(),
+        })
+    );
+    assert!(pr.ends[1].pr.is_none() && pr.ends[2].pr.is_none());
 }
 
 /// The thread's background work rides on its done cards, the one that

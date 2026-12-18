@@ -154,6 +154,23 @@ Feature: The open card in the composer
     Then the card in the composer says "Done"
     And the done card lists "4 commits it made in convex-native-v7 aren't pushed" as still open
 
+  # Mike picked B of three mockups (17 Dec 2026): the bubble's chips in the
+  # done card's words, for the PRs and threads its rows name. A chip opens
+  # what it stands for and never ticks its row.
+  @card.done
+  Scenario: A done card's rows draw the PRs and threads they name as chips
+    When I open the thread "Tidy the imports in the uploader"
+    And the agent there finishes done with follow-ups linking the PR "https://github.com/acme/app/pull/72" and the thread "Ship the beta to TestFlight" as "the beta"
+    And the runner finds the PR "https://github.com/acme/app/pull/72" unmerged on "Tidy the imports in the uploader"
+    Then the card offers the follow-up "Check uploads #72 for reviewer comments [pr: uploads #72]"
+    And the card offers the follow-up "Then pick up the beta [thread: the beta]"
+    And the done card shows "[pr: app #72] isn't merged" still open
+    When I click the chip "uploads #72" on the done card
+    Then the PR "https://github.com/acme/app/pull/72" is open as a normal panel beside Highlights
+    And no follow-up on the card is ticked
+    When I click the chip "the beta" on the done card
+    Then the open thread is "Ship the beta to TestFlight"
+
   @planned.exp.looseends
   Scenario: What's still open follows the runner's check while the thread is open
     When I open the thread "Tidy the imports in the uploader"

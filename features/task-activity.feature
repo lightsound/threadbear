@@ -2,8 +2,9 @@ Feature: Task activity inside a thread
   A task a reply names (#6) is a pill in its words: its status, its number and
   the first few words of its title. One the reply changed without naming has
   its pill on a line under the reply. The thread title lists work still open
-  now. A completed task has a green checkmark in the reply, the task list and
-  the details drawer.
+  now. In progress pills show the same turning arc as working thread links.
+  A completed task has a green checkmark in the reply, the task list and the
+  details drawer.
   In the header menu, a long title shortens to fit beside its status.
   The whole title and status remain available to screen readers.
   The drawer shows all edits, status changes and comment cards together.
@@ -39,6 +40,11 @@ Feature: Task activity inside a thread
     And I send "Carry on with #6, not PR #6"
     Then the reply streams in and the thread goes back to idle
     When I scroll to the first reply
+    Then the thread has 2 task controls named "Open #6 Compare SQLite and plain files · To do"
+    # Both the inline pill and the one under the first reply follow the thread.
+    When the thread "demo_sqlite_vs_files" starts working
+    Then the thread has 2 task controls named "Open #6 Compare SQLite and plain files · In progress"
+    When the thread "demo_sqlite_vs_files" finishes, saying it's done
     Then the thread has 2 task controls named "Open #6 Compare SQLite and plain files · To do"
 
   @projects.tasks

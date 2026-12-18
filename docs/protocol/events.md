@@ -11,10 +11,23 @@ videos, sounds and pages. It returns
 promptly, with the review's id and the `review:<id>` link that opens it
 from an ask or a message (see Needs you); the agent may finish its turn
 while Mike reviews the options.
-The app shows a compact card outside work groups. Opening it opens a
-resizable, modeless window that steps through every shot of every option,
-then shows the options side by side, with the options to tick, one reply
-box and Send down the right; arrival never steals focus.
+The desktop opens the card in a pane beside the thread.
+
+With the multiReview experiment, give every option a short `question`
+(the tab name, up to 60 characters) for several independent decisions.
+Use distinct option IDs across the review. Each question has a pickable
+option and at most one `suggested: true`. The original flat list and limits
+stay in place. Without question names all old behaviour is unchanged.
+One `reviews.save` draft holds the whole set. Each question has one pick,
+or its name in `noneFor` (reject the choices) or `later` (leave it open).
+An untouched question blocks submission. A global `none` rejects all.
+Older boards show the question in each title and can answer all at once.
+A typed message outside this draft leaves grouped reviews open.
+
+One `reviews.respond` commits a single answer and queue entry. Any deferred
+questions get a fresh pending card in the same write, with their own copies
+of the media. A repeated request returns the original turn. Only choices
+from resolved questions can appear in the passed-over list.
 
 An option can have several shots (its overview, a state mid-interaction, a
 detail) and a live `url`. Agents used to pass extra shots as options of

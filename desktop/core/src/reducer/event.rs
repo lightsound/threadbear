@@ -227,6 +227,17 @@ pub struct LooseEnd {
     pub text: String,
     pub thread_id: Option<String>,
     pub at: Option<String>,
+    /// The PR an `unmerged` one names, drawn as its chip in the words.
+    pub pr: Option<LooseEndPr>,
+}
+
+/// A loose end's PR (`url`, `label`, `after`): "[components-submissions-
+/// directory #59] isn't merged", its chip opening the PR.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LooseEndPr {
+    pub url: String,
+    pub label: String,
+    pub after: String,
 }
 
 impl LooseEnds {
@@ -253,6 +264,7 @@ impl LooseEnd {
             text: text.to_owned(),
             thread_id: None,
             at: None,
+            pr: None,
         }
     }
 
@@ -292,6 +304,27 @@ impl LooseEnd {
             text: c.get("text")?.as_str()?.to_owned(),
             thread_id: string_strict(c, "threadId").ok()?,
             at: string_strict(c, "at").ok()?,
+            // A runner from before has none; one that's odd is left out,
+            // and the line is its words.
+            pr: LooseEndPr::decode(c),
+        })
+    }
+}
+
+impl LooseEndPr {
+    fn decode(c: &Object) -> Option<LooseEndPr> {
+        let url = c.get("url")?.as_str()?;
+        let label = c.get("label")?.as_str()?.trim();
+        crate::pull_requests::PrRef::parse(url)?;
+        (!label.is_empty()).then(|| LooseEndPr {
+            url: url.to_owned(),
+            label: label.to_owned(),
+            after: c
+                .get("after")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim()
+                .to_owned(),
         })
     }
 }
@@ -408,6 +441,8 @@ impl AskAnswer {
 /// A draft is saved separately from submission (`ReviewDraft`).
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct ReviewDraft {
+    pub none_for: Vec<String>,
+    pub later: Vec<String>,
     pub picked_ids: Vec<String>,
     pub notes: BTreeMap<String, String>,
     pub reply: Option<String>,
@@ -462,7 +497,17 @@ impl ReviewDraft {
                     .collect()
             })
             .unwrap_or_default();
+        let questions = |key| {
+            strings_strict(c, key)
+                .unwrap_or_default()
+                .into_iter()
+                .take(REVIEW_OPTIONS_MAX)
+                .map(|q| review_text(q, 60))
+                .collect()
+        };
         Some(ReviewDraft {
+            none_for: questions("noneFor"),
+            later: questions("later"),
             picked_ids,
             notes,
             reply: string(c, "reply").map(|r| review_text(r, REVIEW_REPLY_MAX)),
@@ -682,6 +727,8 @@ impl ReviewShot {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReviewOption {
+    pub question: Option<String>,
+    pub suggested: bool,
     pub id: String,
     pub title: String,
     pub note: Option<String>,
@@ -733,6 +780,10 @@ impl ReviewOption {
         // sends this, and Open live hands it to the system.
         let url = string(c, "url").filter(|u| is_web_address(u));
         Some(ReviewOption {
+            question: string(c, "question")
+                .filter(|q| !q.is_empty())
+                .map(|q| review_text(q, 60)),
+            suggested: boolean(c, "suggested").unwrap_or(false),
             id,
             title,
             note,
@@ -894,6 +945,26 @@ impl ReviewAnswer {
                 text: format!("Picked {}: {what}", picks.join(" + ")),
             });
             rest = &rest[end..];
+        }
+        for (questions, answer) in [
+            (&response.none_for, "None of these."),
+            (
+                &response.later,
+                "Still open. Leave this decision to the user.",
+            ),
+        ] {
+            for question in questions {
+                rest = rest.strip_prefix(&format!("\n\n{question}: {answer}"))?;
+                lines.push(ReviewAnswerLine {
+                    label: question.clone(),
+                    text: if response.later.contains(question) {
+                        "Decide later"
+                    } else {
+                        "None of these"
+                    }
+                    .into(),
+                });
+            }
         }
         if response.none {
             rest = rest.strip_prefix("\n\nPicked none of them.")?;

@@ -340,7 +340,10 @@ struct ThreadView: View {
                         // Ticked follow-ups go from the card's Send on their
                         // own; anything typed stays in the box for later.
                         // Already archived, its button takes it back to the inbox (26 Nov).
-                        DoneCard(next: thread.next ?? [], nextPick: thread.nextPick, nextSuggested: thread.nextSuggestedIndex, looseEnds: thread.looseEnds ?? [], openThread: { pushThread($0) }, picked: $nextPicks, busy: sendingCard, archived: thread.archivedAt != nil) {
+                        DoneCard(next: thread.next ?? [], nextPick: thread.nextPick, nextSuggested: thread.nextSuggestedIndex, looseEnds: thread.looseEnds ?? [],
+                                 tasks: DoneTaskRows(next: thread.next ?? [], strip: thread.doneTasks, pickOne: thread.nextPick == "one" && (thread.next?.count ?? 0) > 1, pending: model.doneTaskTick(thread.threadId)),
+                                 tasksBusy: model.doneTaskBusy(thread.threadId), tick: { model.tickDoneTask(thread.threadId, $0) },
+                                 openThread: { pushThread($0) }, picked: $nextPicks, busy: sendingCard, archived: thread.archivedAt != nil) {
                             sendCard(thread, lastSeq: messages.last?.seq)
                         } archive: {
                             if thread.archivedAt != nil { change(.unarchive) } else { archive() }
@@ -804,7 +807,9 @@ struct ThreadView: View {
         let next = thread.next ?? []
         // Only while the card they were ticked on is the last reply's.
         let lastSeq = (history.live?.messages ?? detail?.messages)?.last?.seq
-        let followUps = nextPickedFor == lastSeq ? next.indices.filter { nextPicks.contains($0) }.map { next[$0] } : []
+        // Only rows still drawn as follow-ups: one ticked before the Tasks strip came is an offer now.
+        let shownFollowUps = DoneTaskRows(next: next, strip: thread.doneTasks, pickOne: thread.nextPick == "one" && next.count > 1).followUps
+        let followUps = nextPickedFor == lastSeq ? next.indices.filter { nextPicks.contains($0) && shownFollowUps.contains($0) }.map { next[$0] } : []
         // The card's Add details, then what's typed in the composer.
         let parts: [String] = [askNote, text].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         let extra: String = parts.filter { !$0.isEmpty }.joined(separator: "\n\n")

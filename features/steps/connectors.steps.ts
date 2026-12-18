@@ -21,6 +21,15 @@ Given('I have no connectors yet', async function (this: ThreadbearWorld) {
   await this.app.do({ cmd: 'mock', method: 'connectors', params: { state: 'off', shared: { state: 'available', services } } });
 });
 
+// Slack works only through an app the user makes (setup: "agent").
+Given('Slack needs an app of my own', async function (this: ThreadbearWorld) {
+  const services = [
+    ...[['gmail', 'Gmail'], ['deepwiki', 'DeepWiki']].map(([id, title]) => ({ id, title, state: 'disabled', enabled: false })),
+    { id: 'slack', title: 'Slack', state: 'disabled', enabled: false, setup: 'agent' },
+  ];
+  await this.app.do({ cmd: 'mock', method: 'connectors', params: { state: 'off', shared: { state: 'available', services } } });
+});
+
 Given('the same host reports my connectors both ways', async function (this: ThreadbearWorld) {
   const services = [
     { id: 'gmail', title: 'Gmail (Personal)', state: 'connected', enabled: true },

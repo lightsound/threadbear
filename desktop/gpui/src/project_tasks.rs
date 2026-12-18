@@ -40,6 +40,23 @@ impl TaskViewMode {
 #[derive(Clone, Debug)]
 pub(crate) enum TaskMenuAction {
     OpenTask(String),
+    /// A row's right-click Open: the drawer, on either Tasks view.
+    OpenRow {
+        project_id: String,
+        task_id: String,
+    },
+    /// A row's right-click thread line, as the drawer's thread button.
+    Discuss {
+        project_id: String,
+        task_id: String,
+    },
+    /// Copies the words to the clipboard (a title, `#12`).
+    Copy(String),
+    /// A row's right-click Delete…: asks, then deletes it for good.
+    Delete {
+        project_id: String,
+        task_id: String,
+    },
     SortProjects(crate::task_workspace::ProjectSort),
     FilterProjects(crate::task_workspace::ProjectFilter),
     SortTasks(threadbear_core::task_view::TaskSort),
@@ -124,7 +141,7 @@ pub(crate) struct TasksState {
     pub(crate) workspace: bool,
     pub(crate) page: crate::task_workspace::Workspace,
     // Secondary project views never duplicate the authoritative storage groups.
-    memberships: std::cell::OnceCell<HashMap<String, Vec<ProjectTask>>>,
+    pub(crate) memberships: std::cell::OnceCell<HashMap<String, Vec<ProjectTask>>>,
     pub(crate) by_project: HashMap<String, Vec<ProjectTask>>,
     /// Each project's new-task field, made the first time its page draws.
     pub(crate) adding: HashMap<String, (Entity<InputState>, Subscription)>,
@@ -1210,6 +1227,23 @@ impl Threadbear {
                 cx.notify();
             }
             TaskMenuAction::OpenTask(id) => self.open_workspace_task(&id, window, cx),
+            TaskMenuAction::OpenRow {
+                project_id,
+                task_id,
+            } => self.select_project_task(&project_id, Some(task_id), cx),
+            TaskMenuAction::Discuss {
+                project_id,
+                task_id,
+            } => {
+                if let Some(task) = self.task_for(&project_id, &task_id) {
+                    self.discuss_project_task(&project_id, &task, window, cx);
+                }
+            }
+            TaskMenuAction::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+            TaskMenuAction::Delete {
+                project_id,
+                task_id,
+            } => self.ask_delete_task(&project_id, &task_id, window, cx),
             TaskMenuAction::ToggleProject {
                 project_id,
                 task_id,
@@ -1312,6 +1346,9 @@ impl Threadbear {
                 project_id,
                 task_id,
             } => {
+                // From a row's right-click the name box is in the drawer,
+                // so the drawer opens on the task first.
+                self.select_project_task(&project_id, Some(task_id.clone()), cx);
                 self.start_custom_task_list(&project_id, &task_id, window, cx);
             }
             TaskMenuAction::SetOwner {
@@ -2032,6 +2069,7 @@ impl Threadbear {
                 let is_selected = selected_id.as_deref() == Some(task.id.as_str());
                 let pid = task.project_id.clone();
                 let tid = task.id.clone();
+                let (menu_pid, menu_id) = (pid.clone(), tid.clone());
                 let closed = task.state.closed();
                 let run_badge = self.task_run_badge(&task);
                 col = col.child(
@@ -2109,12 +2147,16 @@ impl Threadbear {
                             ),
                         format!("Inspect #{} ({})", task.number, row_status.heading()),
                     )
-                    .on_click(cx.listener(
-                        move |this, _: &ClickEvent, _, cx| {
-                            let next = if is_selected { None } else { Some(tid.clone()) };
-                            this.select_project_task(&pid, next, cx);
-                        },
-                    )),
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        let next = if is_selected { None } else { Some(tid.clone()) };
+                        this.select_project_task(&pid, next, cx);
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                            this.open_task_row_menu(&menu_pid, &menu_id, ev.position, window, cx);
+                        }),
+                    ),
                 );
             }
             board = board.child(col);
@@ -2204,7 +2246,11 @@ impl Threadbear {
         })
     }
 
-    fn render_page_task_undo(&self, undo: &TaskUndo, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_page_task_undo(
+        &self,
+        undo: &TaskUndo,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let link = style::link_text(cx);
         let faint = style::faint_text(cx);
         let hover = style::hover_fill(cx);
@@ -2379,6 +2425,7 @@ impl Threadbear {
         let removed_color = style::removed_text(cx);
         let select_pid = task.project_id.clone();
         let select_id = task.id.clone();
+        let (menu_pid, menu_id) = (task.project_id.clone(), task.id.clone());
 
         let kind_mark = if task.is_question() {
             Some(("questionmark.circle", style::needs_you(cx)))
@@ -2487,6 +2534,12 @@ impl Threadbear {
                     this.select_project_task(&select_pid, next, cx);
                 }
             }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    this.open_task_row_menu(&menu_pid, &menu_id, ev.position, window, cx);
+                }),
+            )
             .into_any_element()
     }
 

@@ -400,7 +400,7 @@ export const approvalsPart = {
     if (!value) throw new RpcError(ErrorCode.badParams, 'Type the secret, or decline.');
     let files: SecretFiles;
     try {
-      files = this.secrets.write(value);
+      files = this.secrets.write(value, st.rec.id);
     } catch (e) {
       // The error's code only: an fs message can't hold the value, but say
       // as little as possible anyway.

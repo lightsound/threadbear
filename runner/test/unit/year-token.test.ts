@@ -2,7 +2,8 @@
 // by the app's Year-long token…, goes to that login's CLI and nowhere else,
 // shows on the account as when it was made, and counts a year for the
 // sign-in warnings, since `auth status` calls any token signed in.
-import { denySecrets, protectedRunnerPaths, unsafeSecretsSandbox } from '../../src/secrets-guard.ts';
+import { denySecrets, protectedRunnerPaths } from '../../src/secrets-guard.ts';
+import { autoModeRules } from '../../src/auto-mode-rules.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -187,9 +188,8 @@ test('main and numbered year tokens leave the login folder, stay private and sti
       assert.equal(path.dirname(getYearTokenPath(dir)), path.join(home, 'secrets'));
       assert.ok(denySecrets('Read', { file_path: getYearTokenPath(dir) }, home));
       assert.ok(paths.secrets.includes(old));
-      const sandbox = (denyRead: string[]) => ({ sandbox: { enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: false, allowUnsandboxedCommands: false, filesystem: { denyRead, denyWrite: [...paths.secrets, ...paths.home] } } });
-      assert.equal(unsafeSecretsSandbox(sandbox(paths.secrets), home), undefined);
-      assert.ok(unsafeSecretsSandbox(sandbox(paths.secrets.filter((p) => !p.endsWith(TOKEN_FILE))), home));
+      // Auto mode's rules name it where it was, as well as the secrets folder.
+      assert.ok(autoModeRules(home).hard_deny[1].includes(`\`${old}\``));
       assert.ok(denySecrets('Read', { file_path: old }, home));
       assert.ok(denySecrets('Write', { file_path: old }, home));
       assert.ok(denySecrets('Edit', { file_path: getYearTokenPath(dir) }, home));

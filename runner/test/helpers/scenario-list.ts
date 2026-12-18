@@ -7,12 +7,21 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Play } from './routes.ts';
+import type { LooseEnd } from '../../src/protocol.ts';
 import { makePng } from './png.ts';
 import { tmpDir } from './tmp.ts';
 
 // shows: words each surface must show for it, which the parity run checks
 // on the website and the Mac app as well as taking their pictures.
 export type Scenario = { name: string; play: (p: Play) => void; shows: string[] };
+
+export const OPEN_PR: LooseEnd = {
+  kind: 'unmerged',
+  text: "PR #59 in components-submissions-directory isn't merged",
+  url: 'https://github.com/alex/components-submissions-directory/pull/59',
+  label: 'components-submissions-directory #59',
+  after: "isn't merged",
+};
 
 export const SCENARIOS: Scenario[] = [
   {
@@ -224,6 +233,18 @@ export const SCENARIOS: Scenario[] = [
     play: (p) => {
       p.looseEnds({ title: 'Look at how the experiment went', at: '2026-11-15T01:30:00.000Z' });
       p.say('Checked it in.');
+      p.endTurn({ needs: 'nothing' });
+    },
+  },
+  {
+    // An open PR it pushed (17 Dec 2026): the Mac draws its label as a chip
+    // opening its url, then its after; the phone, the website and another
+    // Mac show its text, as Convex keeps only that.
+    name: 'a done card with an open PR to merge',
+    shows: ['Opened the PR.', 'Still open', 'components-submissions-directory', "isn't merged"],
+    play: (p) => {
+      p.openPr(OPEN_PR);
+      p.say('Opened the PR.');
       p.endTurn({ needs: 'nothing' });
     },
   },

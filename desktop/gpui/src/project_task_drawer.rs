@@ -4,21 +4,15 @@
 use crate::app::Threadbear;
 use crate::icons;
 use crate::project_tasks::{
-    list_color, priority_color, status_color, status_icon, TaskDetailsEdit, TaskMenuAction,
-    TaskTitleEdit,
+    list_color, priority_color, status_color, status_icon, TaskDetailsEdit, TaskTitleEdit,
 };
-use crate::sidebar::{MenuAction, MenuRow};
 use crate::style::{self, px};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::{json, Map, Value};
-use threadbear_core::project_tasks::{
-    lists_in, subtasks_of, Owner, Priority, ProjectTask, State, TaskLink, ThreadLive, WorkKind,
-};
-
-const LIST_PRESETS: [&str; 4] = ["Backlog", "Milestone 1", "Milestone 2", "Ideas"];
+use threadbear_core::project_tasks::{subtasks_of, ProjectTask, State, TaskLink, ThreadLive};
 
 impl Threadbear {
     /// Starts editing the selected task's title inline.
@@ -831,16 +825,6 @@ impl Threadbear {
         } else {
             let pid = task.project_id.clone();
             let tid = task.id.clone();
-            let existing_lists = lists_in(self.tasks_for(&task.project_id));
-            let mut choices: Vec<String> = existing_lists;
-            for preset in LIST_PRESETS
-                .into_iter()
-                .chain(self.task_workspace_on().then_some("Up next"))
-            {
-                if !choices.iter().any(|c| c.eq_ignore_ascii_case(preset)) {
-                    choices.push(preset.to_owned());
-                }
-            }
             let current_list = task.list.clone();
             let chip_label = current_list.clone().unwrap_or_else(|| "None".to_owned());
             let chip_dot = current_list.as_deref().map(|l| list_color(l, cx));
@@ -877,40 +861,10 @@ impl Threadbear {
                 "Change this task's list",
             )
             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-                let mut rows: Vec<MenuRow> = choices
-                    .iter()
-                    .map(|name| {
-                        MenuRow::item(
-                            name.clone(),
-                            "tag",
-                            MenuAction::ProjectTask(TaskMenuAction::SetList {
-                                project_id: pid.clone(),
-                                task_id: tid.clone(),
-                                list: Some(name.clone()),
-                            }),
-                        )
-                    })
-                    .collect();
-                rows.push(MenuRow::separator());
-                rows.push(MenuRow::item(
-                    "New list…",
-                    "plus",
-                    MenuAction::ProjectTask(TaskMenuAction::PromptCustomList {
-                        project_id: pid.clone(),
-                        task_id: tid.clone(),
-                    }),
-                ));
-                if current_list.is_some() {
-                    rows.push(MenuRow::item(
-                        "Clear list",
-                        "xmark",
-                        MenuAction::ProjectTask(TaskMenuAction::SetList {
-                            project_id: pid.clone(),
-                            task_id: tid.clone(),
-                            list: None,
-                        }),
-                    ));
-                }
+                let Some(task) = this.task_for(&pid, &tid) else {
+                    return;
+                };
+                let rows = this.task_list_rows(&task);
                 let at = ev.position();
                 this.open_menu(None, rows, point(at.x, at.y + px(12.)), false, window, cx);
             }))
@@ -928,8 +882,7 @@ impl Threadbear {
         } else {
             ("checklist", "Task")
         };
-        let pid_type = task.project_id.clone();
-        let tid_type = task.id.clone();
+        let type_task = task.clone();
         crate::highlights::tipped(
             h_flex()
                 .id("task-prop-type")
@@ -954,42 +907,7 @@ impl Threadbear {
             "Change task type",
         )
         .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-            let mut rows: Vec<MenuRow> = WorkKind::ALL
-                .iter()
-                .map(|&wk| {
-                    MenuRow::item(
-                        wk.label(),
-                        wk.symbol(),
-                        MenuAction::ProjectTask(TaskMenuAction::SetWorkKind {
-                            project_id: pid_type.clone(),
-                            task_id: tid_type.clone(),
-                            kind: Some(wk),
-                            is_question: false,
-                        }),
-                    )
-                })
-                .collect();
-            rows.push(MenuRow::item(
-                "Task",
-                "checklist",
-                MenuAction::ProjectTask(TaskMenuAction::SetWorkKind {
-                    project_id: pid_type.clone(),
-                    task_id: tid_type.clone(),
-                    kind: None,
-                    is_question: false,
-                }),
-            ));
-            rows.push(MenuRow::separator());
-            rows.push(MenuRow::item(
-                "Question",
-                "questionmark.circle",
-                MenuAction::ProjectTask(TaskMenuAction::SetWorkKind {
-                    project_id: pid_type.clone(),
-                    task_id: tid_type.clone(),
-                    kind: None,
-                    is_question: true,
-                }),
-            ));
+            let rows = crate::task_row_menu::type_rows(&type_task);
             let at = ev.position();
             this.open_menu(None, rows, point(at.x, at.y + px(12.)), false, window, cx);
         }))
@@ -1003,8 +921,7 @@ impl Threadbear {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let hover = style::hover_fill(cx);
-        let pid_st = task.project_id.clone();
-        let tid_st = task.id.clone();
+        let status_task = task.clone();
         crate::highlights::tipped(
             h_flex()
                 .id("task-prop-status")
@@ -1025,27 +942,7 @@ impl Threadbear {
             "Change task status",
         )
         .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-            let choices = [
-                (State::Todo, "To do", "circle"),
-                (State::Doing, "In progress", "task.progress"),
-                (State::Waiting, "Waiting", "circle.dashed"),
-                (State::Done, "Done", "checkmark.circle.fill"),
-                (State::Dropped, "Dropped", "minus.circle"),
-            ];
-            let rows = choices
-                .into_iter()
-                .map(|(state, label, sym)| {
-                    MenuRow::item(
-                        label,
-                        sym,
-                        MenuAction::ProjectTask(TaskMenuAction::SetState {
-                            project_id: pid_st.clone(),
-                            task_id: tid_st.clone(),
-                            state,
-                        }),
-                    )
-                })
-                .collect();
+            let rows = crate::task_row_menu::status_rows(&status_task);
             let at = ev.position();
             this.open_menu(None, rows, point(at.x, at.y + px(12.)), false, window, cx);
         }))
@@ -1055,8 +952,7 @@ impl Threadbear {
     fn render_prop_priority(&self, task: &ProjectTask, cx: &mut Context<Self>) -> AnyElement {
         let faint = style::faint_text(cx);
         let hover = style::hover_fill(cx);
-        let pid_pri = task.project_id.clone();
-        let tid_pri = task.id.clone();
+        let priority_task = task.clone();
         let has_pri = task.priority.is_some();
         crate::highlights::tipped(
             h_flex()
@@ -1090,32 +986,7 @@ impl Threadbear {
             "Change priority",
         )
         .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-            let mut rows: Vec<MenuRow> = Priority::ALL
-                .iter()
-                .map(|&p| {
-                    MenuRow::item(
-                        p.label(),
-                        p.symbol(),
-                        MenuAction::ProjectTask(TaskMenuAction::SetPriority {
-                            project_id: pid_pri.clone(),
-                            task_id: tid_pri.clone(),
-                            priority: Some(p),
-                        }),
-                    )
-                })
-                .collect();
-            if has_pri {
-                rows.push(MenuRow::separator());
-                rows.push(MenuRow::item(
-                    "None",
-                    "minus",
-                    MenuAction::ProjectTask(TaskMenuAction::SetPriority {
-                        project_id: pid_pri.clone(),
-                        task_id: tid_pri.clone(),
-                        priority: None,
-                    }),
-                ));
-            }
+            let rows = crate::task_row_menu::priority_rows(&priority_task);
             let at = ev.position();
             this.open_menu(None, rows, point(at.x, at.y + px(12.)), false, window, cx);
         }))
@@ -1125,8 +996,7 @@ impl Threadbear {
     fn render_prop_owner(&self, task: &ProjectTask, cx: &mut Context<Self>) -> AnyElement {
         let faint = style::faint_text(cx);
         let hover = style::hover_fill(cx);
-        let pid_own = task.project_id.clone();
-        let tid_own = task.id.clone();
+        let owner_task = task.clone();
         let owner_label = task
             .owner
             .as_ref()
@@ -1157,36 +1027,7 @@ impl Threadbear {
             "Change owner",
         )
         .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-            let rows = vec![
-                MenuRow::item(
-                    "You",
-                    "person.2",
-                    MenuAction::ProjectTask(TaskMenuAction::SetOwner {
-                        project_id: pid_own.clone(),
-                        task_id: tid_own.clone(),
-                        owner: Some(Owner::You),
-                    }),
-                ),
-                MenuRow::item(
-                    "Agent",
-                    "sparkles",
-                    MenuAction::ProjectTask(TaskMenuAction::SetOwner {
-                        project_id: pid_own.clone(),
-                        task_id: tid_own.clone(),
-                        owner: Some(Owner::Agent),
-                    }),
-                ),
-                MenuRow::separator(),
-                MenuRow::item(
-                    "Unassigned",
-                    "minus",
-                    MenuAction::ProjectTask(TaskMenuAction::SetOwner {
-                        project_id: pid_own.clone(),
-                        task_id: tid_own.clone(),
-                        owner: None,
-                    }),
-                ),
-            ];
+            let rows = crate::task_row_menu::owner_rows(&owner_task);
             let at = ev.position();
             this.open_menu(None, rows, point(at.x, at.y + px(12.)), false, window, cx);
         }))

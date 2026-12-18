@@ -52,7 +52,7 @@ import type {
   ThreadSummary,
   TurnOutcome,
 } from './protocol.ts';
-import { agentsStillWorking, ErrorCode, LIMITS, PROTOCOL_VERSION, RpcError, sentByAgent } from './protocol.ts';
+import { agentsStillWorking, ErrorCode, LIMITS, MISSING_LOGIN_PREFIX, PROTOCOL_VERSION, RpcError, sentByAgent } from './protocol.ts';
 import { cliName, providerName, providersForHello } from './providers.ts';
 import { unsupportedResetMessage } from './reset-hint.ts';
 import { ceilingMode, leavesPlan, lowerMode, PLAN_EXIT_REFUSED, raises } from './access.ts';
@@ -1048,6 +1048,10 @@ const ACCOUNT_RESCAN_MS = 10_000;
 // accounts.updated: the first change goes out at once, then at most one
 // this often, always ending on the latest list.
 const ACCOUNTS_THROTTLE_MS = 5_000;
+// Only the runner's own missing-login message can travel as a login note.
+// Other failures can include private output from a CLI.
+class MissingLoginError extends Error {}
+
 // Parts of the Runner that live in runner/ (see each file's top).
 export interface Runner extends EventWatchesPart, LooseEndsPart, QuietInboxPart, InboxGuessPart, NestedPart, CeilingPart, MailPart, OutsidePart, ColdCompactPart, LabReviewPart, NewThreadsPart, HibernationPart, TitlesPart, HighlightsPart, CiRunsPart, PrWatchPart, PatchesPart, EditingPart, ClisPart, ReviewsPart, ButtonsPart, ApprovalsPart, ProjectsHostPart, StoppedWorkPart, HandoversPart, PoolsPart, NetworkPart, WorktreesPart, CommandsPart, ContextUsagePart, MovesPart, WarmStartPart {}
 export class Runner {
@@ -1140,9 +1144,6 @@ export class Runner {
   threads = new Map<string, ThreadState>();
   // Other runners' names by id, for what a move says (main.ts sets it).
   runnerNames?: (runnerId: string) => string | undefined;
-  // True on the main Mac (the owner key): a thread moved here from another
-  // runner arrives with at most Ask (runner/moves.ts capMovedMode).
-  movedInAtMostAsk?: () => boolean;
   // A login's week going unused (spare-week.ts; main.ts sets it).
   spareWeek?: SpareWeek;
   // Whether a Threadbear app of this runner's own is here or was lately
@@ -1812,6 +1813,30 @@ export class Runner {
   // Told after each change to the login list goes out (a token made or
   // renewed, a login added, hidden or noted): login-share.ts sends again.
   onAccountsChanged?: () => void;
+  formatLoginNotice(accountId: string, provider: Provider, pooled = false): string {
+    const where = this.ownName ?? this.cfg.sync.name ?? this.cfg.sync.runnerId ?? 'this runner';
+    const lead = `${MISSING_LOGIN_PREFIX}${where}.`;
+    if (this.cfg.hiddenLogins?.includes(accountId)) {
+      return `${lead} The ${accountId} login is hidden. Show it on that runner or choose another login.`;
+    }
+    // A pool might retry on another login, so don't tell the user to resend.
+    if (pooled) return `${lead} Sign in to ${providerName(provider)} there to use ${accountId} again.`;
+    const action = accountId === 'codex-main' ? 'Sign in to Codex there'
+      : `Reconnect the ${providerName(provider)} login ${accountId} there or choose another login`;
+    return `${lead} ${action}, then send your message again.`;
+  }
+
+  createMissingLoginError(rec: ThreadRecord): MissingLoginError {
+    return new MissingLoginError(this.formatLoginNotice(rec.accountId, rec.provider));
+  }
+
+  // If the user switched logins during the turn, the old refusal doesn't
+  // describe the login the thread will use next.
+  private findCodexSignInNotice({ rec, rt }: ThreadState): string | undefined {
+    if (rec.provider !== 'codex' || (rt.sessionAccountId && rt.sessionAccountId !== rec.accountId)) return undefined;
+    return this.formatLoginNotice(rec.accountId, rec.provider, Boolean(rec.poolId));
+  }
+
   accountRemoved(accountId: string): boolean {
     if (this.accounts.get(accountId)) return false;
     return !(this.accounts as { lastScanIncomplete?: boolean }).lastScanIncomplete;
@@ -3548,7 +3573,7 @@ export class Runner {
     if (!this.stopping) this.tellActivity({ kind: 'turn.start', threadId: rec.id });
     this.deliver(st, msg, live).catch((e: unknown) => {
       this.log.error('could not start turn', { threadId: rec.id, error: String(e) });
-      this.failTurn(st, e instanceof Error ? e.message : String(e));
+      this.failTurn(st, e instanceof Error ? e : String(e));
     });
   }
 
@@ -3661,7 +3686,7 @@ export class Runner {
     // new turn, and must not hard-stop the CLI and kill those shells either:
     // fail this turn cleanly so `scheduleIdle` releases the CLI once they end.
     if (runningSession(rt) && this.accountRemoved(rec.accountId) && rt.tasks.length > 0) {
-      throw new Error(`Account ${rec.accountId} isn't available on this Mac.`);
+      throw this.createMissingLoginError(rec);
     }
     // A folder, account or settings change asked for a fresh CLI, or a CLI
     // update came in since this one started. (One already closing goes
@@ -3805,14 +3830,14 @@ export class Runner {
     const held = this.heldMailFor(st, Boolean(command) || !this.mailMayGo(st, msg.byOwner));
     if (held.mail) text = `${held.mail}\n\n${text}`;
     if (runningSession(rt) && this.accountRemoved(rec.accountId)) {
-      if (rt.tasks.length > 0) throw new Error(`Account ${rec.accountId} isn't available on this Mac.`);
+      if (rt.tasks.length > 0) throw this.createMissingLoginError(rec);
       this.releaseSession(st);
       while (rt.closing) await rt.closing;
       if (gone()) return;
     }
     if (!rt.session) {
       const account = this.accounts.get(rec.accountId);
-      if (!account) throw new Error(`Account ${rec.accountId} isn't available on this Mac.`);
+      if (!account) throw this.createMissingLoginError(rec);
       // Said in the thread as the turn's failure, so it says how to carry on.
       if (!isDirectory(rec.cwd)) throw new Error(`Folder not found: ${rec.cwd}. Pick another folder for this thread from the + menu by the message box, then send again.`);
       if (rec.handoff && this.carryTranscript(st, account)) {
@@ -4732,7 +4757,11 @@ export class Runner {
     // then, so a CLI that died first cuts again on the next start.
     // Not a command the runner answered: no CLI resumed for it.
     if (rec.resumeAt && rt.resumed && !turn.local) delete rec.resumeAt;
-    if (outcome === 'failed' && r.error) this.emit(st, { type: 'error', message: r.error }, turn.turnId);
+    if (outcome === 'failed') {
+      const loginNotice = r.errorKind === 'auth' ? this.findCodexSignInNotice(st) : undefined;
+      const message = r.error || loginNotice;
+      if (message) this.emit(st, { type: 'error', message, ...(loginNotice ? { loginNotice } : {}) }, turn.turnId);
+    }
     const body: EventBody = {
       type: 'turn.completed',
       turnId: turn.turnId,
@@ -5311,7 +5340,8 @@ export class Runner {
   }
 
   // A turn that ended without a result from the CLI (spawn failure, crash).
-  failTurn(st: ThreadState, message: string, errorKind?: 'usageLimit' | 'auth' | 'network'): void {
+  failTurn(st: ThreadState, failure: string | Error, errorKind?: 'usageLimit' | 'auth' | 'network'): void {
+    const message = typeof failure === 'string' ? failure : failure.message;
     const { rec, rt } = st;
     const turn = rt.turn;
     if (!turn) return;
@@ -5327,10 +5357,14 @@ export class Runner {
     this.persistInProgress(st, turn.turnId);
     this.expireApprovals(st, 'The turn ended.');
     const interrupted = turn.interruptRequested;
-    const limit = !interrupted && (errorKind === 'usageLimit' || outOfUsage({ message }));
-    const auth = !interrupted && !limit && (errorKind === 'auth' || (rec.provider === 'codex' && isCodexAuthError(message)));
+    const missing = failure instanceof MissingLoginError;
+    const limit = !interrupted && !missing && (errorKind === 'usageLimit' || outOfUsage({ message }));
+    const auth = !interrupted && !missing && !limit && (errorKind === 'auth' || (rec.provider === 'codex' && isCodexAuthError(message)));
     const network = !interrupted && !limit && !auth && errorKind === 'network';
-    if (!interrupted) this.emit(st, { type: 'error', message }, turn.turnId);
+    if (!interrupted) {
+      const loginNotice = missing ? message : auth ? this.findCodexSignInNotice(st) : undefined;
+      this.emit(st, { type: 'error', message, ...(loginNotice ? { loginNotice } : {}) }, turn.turnId);
+    }
     if (auth) this.signIn?.noteRefused(rt.sessionAccountId ?? rec.accountId, refusalHoldMs(message));
     if (network) this.noteNetworkDisruption();
     // A CLI that died, or a turn someone stopped, during a wait for the
@@ -5426,7 +5460,7 @@ export class Runner {
       }
       return;
     }
-    const why = !current ? `${rec.accountId} isn't on this Mac` : !inPool ? `${current.title} isn't in ${pool.title}`
+    const why = !current ? `${rec.accountId} isn't available on ${this.ownName ?? 'this runner'}` : !inPool ? `${current.title} isn't in ${pool.title}`
       : !eligible.includes(current) ? `${current.title} no longer lists the selected model`
         : current.planEnded ? `${current.title}'s plan has ended` : current.signedOut ? `${current.title} is signed out` : `${current.title} ${limitWhy(viewForModel(current, threadModel), now)}`;
     this.moveLogin(st, accounts.find((a) => a.id === next.accountId)!, why);

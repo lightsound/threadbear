@@ -1399,6 +1399,9 @@ export const update = mutation({
       v.object({ markSeen: v.literal(true) }),
       v.object({ title: v.string() }),
       v.object({ star: v.boolean() }),
+      // API 145: the done card's Tasks strip (docs/protocol/task-workspace.md).
+      v.object({ trackOffer: v.string() }),
+      v.object({ taskClosing: v.object({ taskId: v.string(), on: v.boolean() }) }),
       // API 107: model, effort, pool or login from the phone's composer picker.
       v.object({
         accountId: v.optional(v.string()),
@@ -1413,7 +1416,7 @@ export const update = mutation({
   handler: async (ctx, { token, threadId, change }) => {
     const me = await checkPhoneToken(ctx, token);
     if (
-      !('snooze' in change || 'wake' in change || 'archive' in change || 'unarchive' in change || 'markSeen' in change || 'title' in change || 'star' in change) &&
+      !('snooze' in change || 'wake' in change || 'archive' in change || 'unarchive' in change || 'markSeen' in change || 'title' in change || 'star' in change || 'trackOffer' in change || 'taskClosing' in change) &&
       change.accountId === undefined &&
       change.poolId === undefined &&
       change.model === undefined &&

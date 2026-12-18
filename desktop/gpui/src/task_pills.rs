@@ -60,7 +60,11 @@ impl Pill {
 
     fn contents(&self, cx: &App) -> impl IntoIterator<Item = AnyElement> {
         [
-            crate::project_tasks::status_icon(self.status, cx),
+            match self.status {
+                Status::Doing => crate::spinner::TurningArc::new(12., style::status_progress(cx))
+                    .into_any_element(),
+                status => crate::project_tasks::status_icon(status, cx),
+            },
             div().child(format!("#{}", self.number)).into_any_element(),
             div()
                 .text_color(style::secondary_text(cx))

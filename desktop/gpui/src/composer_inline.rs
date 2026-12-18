@@ -123,6 +123,7 @@ fn mention_chip_body(title: &str, kind: MentionKind, selected: bool, cx: &App) -
         MentionKind::Task => "checklist",
         MentionKind::Card => "square.text.square",
         MentionKind::File => file_symbol(title),
+        MentionKind::Pr => "arrow.triangle.pull",
     };
     div()
         .flex_none()
@@ -533,6 +534,7 @@ impl Composer {
                             MentionKind::Task => "task",
                             MentionKind::Card => "card",
                             MentionKind::File => "file",
+                            MentionKind::Pr => "pr",
                         };
                         format!("{kind}: {}", chip.title)
                     }

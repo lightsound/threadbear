@@ -41,6 +41,12 @@ pub fn with_task_links<'a>(text: &'a str, known: &dyn Fn(u64) -> bool) -> (Cow<'
     )
 }
 
+/// Each `#N` in plain words (no Markdown in them) that `known` says is a
+/// task's, as (start, end, N): a done card's follow-up, between its links.
+pub fn task_numbers(words: &str, known: &dyn Fn(u64) -> bool) -> Vec<(usize, usize, u64)> {
+    mentions(words, 0, words.len(), known)
+}
+
 // Plain words only: a link's own words, code and raw HTML are other nodes.
 fn collect(
     node: &markdown::mdast::Node,

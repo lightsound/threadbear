@@ -1446,7 +1446,7 @@ test("mailWatch runner: switching access is told to its agent with Mike's next m
   h.runner.send(id, 'Try the ssh again', [], { notOwner: true });
   await until(() => sentTexts(h, id).some((t) => t.includes('Try the ssh again')), 'the next message');
   const told = sentTexts(h, id).find((t) => t.includes('Try the ssh again'))!;
-  assert.match(told, /\[Threadbear note: the user switched this thread to Full access since your last message\. Nothing asks first and the sandbox comes off/);
+  assert.match(told, /\[Threadbear note: the user switched this thread to Full access since your last message\. Nothing asks first now, so something blocked or refused before may work now/);
   finish(h, id);
   await until(() => h.runner.get(id).status === 'idle', 'idle again');
   h.runner.update({ threadId: id, permissionMode: 'ask', byAgent: true });

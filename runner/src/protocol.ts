@@ -6,6 +6,9 @@ import type { WaitState } from './wait-state.ts';
 
 export const PROTOCOL_VERSION = 1;
 
+// The existing note row carries only text. The relay restores this one as an error.
+export const MISSING_LOGIN_PREFIX = 'Login unavailable on ';
+
 // cursor, opencode, grok, antigravity and devin run over ACP (adapters/acp/);
 // each turns up as a login only where its CLI is installed and logged in (adapters/acp/agents.ts).
 export type Provider = 'claude' | 'codex' | 'cursor' | 'opencode' | 'grok' | 'antigravity' | 'devin';
@@ -396,9 +399,11 @@ export type ThreadSummary = {
 // unmerged: work it pushed to a branch (an open PR) that isn't on the
 // remote's default branch. scheduled: a schedule that will message it
 // again (at: when), which doesn't stop an archive. Clients show any other
-// kind as its text.
+// kind as its text. An unmerged one naming an open PR also has url (the
+// PR's address), label (the chip's words, "<repo> #59") and after (the
+// words after the chip); text is still the whole line. Not sent to Convex.
 type LooseEndKind = 'unlanded' | 'uncommitted' | 'unpushed' | 'unmerged' | 'thread' | 'running' | 'scheduled';
-export type LooseEnd = { kind: LooseEndKind; text: string; threadId?: string; at?: string };
+export type LooseEnd = { kind: LooseEndKind; text: string; threadId?: string; at?: string; url?: string; label?: string; after?: string };
 
 export type ShareAccess = 'off' | 'link';
 
@@ -825,7 +830,7 @@ type CodexTurnUsage = {
 // window went in as its file path).
 // marks: Mike's own marks on the pictures,
 // each placed by a [Mark N] marker in reply.
-export type ReviewDraft = { pickedId?: string; pickedIds?: string[]; notes: Record<string, string>; reply?: string; images?: ImageRef[]; none?: true; marks?: ReviewUserMark[] };
+export type ReviewDraft = { noneFor?: string[]; later?: string[]; pickedId?: string; pickedIds?: string[]; notes: Record<string, string>; reply?: string; images?: ImageRef[]; none?: true; marks?: ReviewUserMark[] };
 
 // Marks on a picture (docs/protocol/events.md
 // "Marks: the canvas"). box: x0, y0, x1, y1 as fractions of the picture
@@ -857,7 +862,7 @@ export type DesignReview = {
   // image is the option's first shot, kept for clients that only show one.
   // shots, when given, is every shot in order, image included. url: the
   // option running live, to open beside the pictures.
-  options: { id: string; title: string; note?: string; reference?: boolean; image: ImageRef; shots?: ReviewShot[]; url?: string }[];
+  options: { id: string; title: string; question?: string; suggested?: boolean; note?: string; reference?: boolean; image: ImageRef; shots?: ReviewShot[]; url?: string }[];
   status: 'pending' | 'answered' | 'cancelled' | 'superseded';
   revision: number;
   createdAt: string;
@@ -995,7 +1000,7 @@ export type EventBody =
   // recovery leaves for queued messages a restart stopped, true when any was
   // someone's own (restart.ts).
   | { type: 'system.note'; text: string; wake?: true; login?: true; folder?: true; savedMessage?: true; boxLost?: true; outside?: true; elsewhere?: true; supersededReminder?: string; queuedUserInput?: boolean }
-  | { type: 'error'; message: string }
+  | { type: 'error'; message: string; loginNotice?: string }
   // A command action that ran (patches.ts): its output, truncated like a
   // tool result. Outside any turn.
   | {

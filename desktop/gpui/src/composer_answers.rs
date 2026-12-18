@@ -57,7 +57,7 @@ impl Composer {
                     if let Some(label) = card.next.get(index) {
                         chips.push(PickChip::FollowUp {
                             index,
-                            label: label.clone(),
+                            label: threadbear_core::chips::link_words(label),
                         });
                     }
                 }
@@ -67,7 +67,7 @@ impl Composer {
                     if let Some(label) = card.next.get(index) {
                         chips.push(PickChip::Explain {
                             index,
-                            label: label.clone(),
+                            label: threadbear_core::chips::link_words(label),
                         });
                     }
                 }

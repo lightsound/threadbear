@@ -333,6 +333,41 @@ When('the runner finds nothing left open on {string}', async function (this: Thr
   await looseEnds(this, title, []);
 });
 
+// A done turn whose follow-ups link a PR and another thread, as an agent
+// writes them (end_turn's `next`).
+When('the agent there finishes done with follow-ups linking the PR {string} and the thread {string} as {string}', async function (this: ThreadbearWorld, url: string, title: string, words: string) {
+  const d = await this.app.dump();
+  const other = this.thread(d, title)?.id;
+  assert.ok(other, `no thread called "${title}"`);
+  const next = [`Check [uploads](${url}) for reviewer comments`, `Then pick up [${words}](thread:${other})`];
+  await this.app.do({ cmd: 'mock', method: 'stream', params: { threadId: d.selection?.id, text: 'Done.', hz: 120, completed: { needs: 'nothing', next } } });
+  await this.until('the done card with its follow-ups', (now) => now.selection?.status === 'idle' && cardLines(now).some((l) => l.includes('Check uploads')));
+});
+
+// An open PR the runner found, as its check sends it with the chip's fields.
+When('the runner finds the PR {string} unmerged on {string}', async function (this: ThreadbearWorld, url: string, title: string) {
+  const number = url.split('/').pop();
+  await this.app.do({ cmd: 'mock', method: 'looseEnds', params: { title, ends: [
+    { kind: 'unmerged', text: `PR #${number} in app isn't merged`, url, label: `app #${number}`, after: "isn't merged" },
+  ] } });
+});
+
+Then('the done card shows {string} still open', async function (this: ThreadbearWorld, words: string) {
+  await this.until(`"${words}" still open on the done card`, (d) => cardLines(d).includes(`still open: ${words}`));
+});
+
+// Through the window's hit testing, as a real click goes, by the chip's words.
+When('I click the chip {string} on the done card', async function (this: ThreadbearWorld, label: string) {
+  await this.app.do({ cmd: 'click', title: label });
+});
+
+Then('no follow-up on the card is ticked', async function (this: ThreadbearWorld) {
+  await new Promise((done) => setTimeout(done, 300));
+  const lines = cardLines(await this.app.dump());
+  assert.ok(lines.some((l) => l.startsWith('[ ] ')), lines.join('\n'));
+  assert.ok(!lines.some((l) => l.startsWith('[x] ')), lines.join('\n'));
+});
+
 // Both apps' dump gives the done card's row as RowDebug has it: "open,
 // nothing needed, loose ends: <each>; <next>", which is what the card draws
 // under "Still open".

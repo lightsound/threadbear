@@ -16,13 +16,13 @@ import type { Post, Subscribe } from './sync.ts';
 import { ErrorCode, RpcError } from './protocol.ts';
 import { atomicWriteFileSync, readJsonSync } from './fsutil.ts';
 import { badProjectTask, MAX_TASK_BYTES_PER_RUNNER, MAX_TASKS_PER_CALL, MAX_TASKS_PER_RUNNER, taskBytes, TASK_KINDS, TASK_LINKS_MAX, TASK_LIST_MAX, TASK_NUMBER_MAX, TASK_OPTIONS_MAX, TASK_PRIORITIES, TASK_TEXT_MAX, TASK_THREADS_MAX, TASK_TITLE_MAX } from './project-task-limits.ts';
-import { PROJECT_TASK_METADATA_API_VERSION, TASK_WORKSPACE_API_VERSION } from './sync.ts';
+import { PROJECT_TASK_METADATA_API_VERSION, TASK_DELETE_API_VERSION, TASK_WORKSPACE_API_VERSION } from './sync.ts';
 
 export { TASK_KINDS, TASK_PRIORITIES, TASK_TITLE_MAX };
 // Who adds what (docs/protocol/task-workspace.md): the top level of the list is
 // the user's, agents work underneath it. update_tasks enforces the parts a
 // check can (threadbear-mcp.ts); this is the rest.
-export const TASK_GUIDANCE = 'Add milestones and research as subtasks of an existing task, with why in details. No tasks for steps or finished work. A top-level task only when the user asks for one (quote them in asked): otherwise offer it in end_turn.next as "Track: …". A check-back is a schedule.';
+export const TASK_GUIDANCE = 'Add milestones and research as subtasks of an existing task, with why in details. No tasks for steps, questions or finished work: keep an open question as a comment on its task or a project note. A top-level task only when the user asks for one (quote them in asked): otherwise offer it in end_turn.next as "Track: …". A check-back is a schedule.';
 // A task offer on the done card: a `next` row that starts "Track: "
 // (docs/protocol/task-workspace.md, "Offers on the done card"). Never one
 // of a pick-one set, which are directions, not things to keep.
@@ -36,6 +36,10 @@ export type TaskOffer = { threadId: string; text: string };
 // this runner only, like an offer (docs/protocol/task-workspace.md, "Closing
 // with the thread").
 export type TaskClosing = { threadId: string; on: boolean };
+// Both, as a thread's done card shows them off this Mac (the thread row's
+// `doneTasks` in Convex, API 145; docs/protocol/task-workspace.md, "On the
+// phone and the website").
+export type DoneTasks = { closes: { taskId: string; number: number; title: string; on: boolean }[]; offers: { text: string; number?: number }[] };
 // update_tasks' asked: the user's own words, found in what they said this
 // turn. Long enough to be a request, compared without case or spacing.
 const ASKED_MIN = 8;
@@ -180,6 +184,12 @@ export class ProjectTaskStore {
   // back as a row Convex had, and its change go. A change to one goes by
   // flush, from Convex's rev.
   private uploaded = new Set<string>();
+  // Deleted for good here (tasks.delete) and not yet in Convex: kept in
+  // tasks.json until sync:deleteProjectTasks has them, and their rows
+  // ignored meanwhile, so a delete made offline isn't undone by the next
+  // snapshot.
+  private deleting = new Set<string>();
+  private deletingNow?: Promise<void>;
   private unsubscribe?: () => void;
   private timer?: NodeJS.Timeout;
   private flushing?: Promise<void>;
@@ -189,7 +199,7 @@ export class ProjectTaskStore {
   constructor(deps: ProjectTaskDeps) {
     this.deps = deps;
     this.file = path.join(deps.home, 'tasks.json');
-    const saved = readJsonSync<{ ready?: [string, ReadyEntry][]; offers?: [string, TaskOffer][]; closing?: [string, TaskClosing][]; tasks?: ProjectTask[]; activity?: TaskActivity[]; pending?: [string, number | null][]; adopted?: boolean; uploaded?: string[] }>(this.file);
+    const saved = readJsonSync<{ ready?: [string, ReadyEntry][]; offers?: [string, TaskOffer][]; closing?: [string, TaskClosing][]; tasks?: ProjectTask[]; activity?: TaskActivity[]; pending?: [string, number | null][]; adopted?: boolean; uploaded?: string[]; deleting?: string[] }>(this.file);
     for (const t of saved?.tasks ?? []) if (t && typeof t.id === 'string') this.items.set(t.id, { ...t, threadIds: t.threadIds ?? [] });
     for (const [id, entry] of saved?.ready ?? []) if (this.items.has(id)) this.ready.set(id, entry);
     for (const [id, offer] of saved?.offers ?? []) if (this.items.has(id) && typeof offer?.threadId === 'string' && typeof offer.text === 'string') this.offers.set(id, offer);
@@ -197,6 +207,7 @@ export class ProjectTaskStore {
     for (const [id, base] of saved?.pending ?? []) if (this.items.has(id)) this.pending.set(id, base ?? undefined);
     for (const item of saved?.activity ?? []) this.queueActivity(item);
     this.adopted = saved?.adopted === true;
+    for (const id of saved?.deleting ?? []) if (typeof id === 'string') this.deleting.add(id);
     if (!this.adopted) for (const id of saved?.uploaded ?? []) if (typeof id === 'string' && this.items.has(id)) this.uploaded.add(id);
   }
 
@@ -207,6 +218,7 @@ export class ProjectTaskStore {
       this.expireReady();
       this.connect();
       void this.flush();
+      void this.sendDeletes();
     };
     tick();
     this.timer = setInterval(tick, RETRY_MS);
@@ -279,6 +291,13 @@ export class ProjectTaskStore {
     return next.filter((row) => isTrackOffer(row) && !saved.has(row));
   }
 
+  // Whether the user ticked this offer on one of the thread's done cards:
+  // it was answered, so a later Done card isn't asked about it again
+  // (threadbear-mcp.ts, projectStepNote).
+  offerSaved(threadId: string, text: string): boolean {
+    return [...this.offers.values()].some((o) => o.threadId === threadId && o.text === text);
+  }
+
   // The task an offer was saved as, so a second tick finds it, not a copy.
   offerTask(offer: TaskOffer): ProjectTask | undefined {
     for (const [id, o] of this.offers) if (o.threadId === offer.threadId && o.text === offer.text && this.items.has(id)) return this.items.get(id);
@@ -303,10 +322,12 @@ export class ProjectTaskStore {
   }
 
   // The user's tick on the done card's Close row.
-  setClosing(id: string, on: boolean): ProjectTask {
+  // From the phone or the website the thread whose card it was on is named,
+  // and has to be the one the task waits on.
+  setClosing(id: string, on: boolean, threadId?: string): ProjectTask {
     const t = this.items.get(id);
     const c = this.closing.get(id);
-    if (!t || !c || isClosed(t)) throw bad("That task isn't waiting to close with a thread.");
+    if (!t || !c || isClosed(t) || (threadId !== undefined && c.threadId !== threadId)) throw bad("That task isn't waiting to close with a thread.");
     if (c.on !== on) {
       this.closing.set(id, { ...c, on });
       this.save();
@@ -325,6 +346,46 @@ export class ProjectTaskStore {
     for (const [id, c] of this.closing) if (c.threadId === threadId) dropped = this.closing.delete(id) || dropped;
     if (dropped) this.save();
     return closed;
+  }
+
+  // The done card's Tasks strip for a thread off this Mac (the phone and the
+  // website, through its Convex row): the tasks that close with it, ticked
+  // or not, and each "Track: " follow-up with the number it was added as.
+  // Undefined with Tasks off or nothing to show; no offers on a pick-one card.
+  doneTasks(threadId: string, next: readonly string[], pickOne = false): DoneTasks | undefined {
+    if (!this.workspace()) return undefined;
+    const closes: DoneTasks['closes'] = [];
+    for (const [id, c] of this.closing) {
+      const t = this.items.get(id);
+      if (c.threadId === threadId && t && !isClosed(t)) closes.push({ taskId: id, number: t.number, title: t.title, on: c.on });
+    }
+    closes.sort((a, b) => a.number - b.number);
+    const offers = pickOne ? [] : next.filter(isTrackOffer).map((text) => {
+      const added = this.offerTask({ threadId, text });
+      return added ? { text, number: added.number } : { text };
+    });
+    return closes.length || offers.length ? { closes, offers } : undefined;
+  }
+
+  // A "Track: " row ticked on the phone or the website: saved as the Mac's
+  // tick saves it (task_capture.rs save_task_offer), in Backlog in the
+  // thread's projects, its first 80 characters the title and the rest kept
+  // in details. A second tick finds the task it was saved as.
+  trackOffer(threadId: string, row: string, projectIds: string[]): ProjectTask {
+    if (!this.workspace()) throw bad('Tasks is off.');
+    const offer = taskOffer({ threadId, text: row })!;
+    const had = this.offerTask(offer);
+    if (had) return had;
+    const text = row.replace(TRACK, '').trim();
+    let title = text.slice(0, TASK_TITLE_MAX);
+    if (/[\uD800-\uDBFF]$/.test(title)) title = title.slice(0, -1);
+    title = title.trimEnd();
+    return this.create({ projectId: projectIds[0] ?? 'unfiled', projectIds, title, list: 'Backlog', ...(title !== text ? { details: text } : {}), offer, by: 'you' });
+  }
+
+  // The threads whose done card a change to the tasks could change.
+  doneTaskThreads(): Set<string> {
+    return new Set([...[...this.closing.values()].map((c) => c.threadId), ...[...this.offers.values()].map((o) => o.threadId)]);
   }
 
   // What keeps a finished thread in the inbox: a decision about a task that
@@ -568,6 +629,59 @@ export class ProjectTaskStore {
     return task;
   }
 
+  // Gone for good, with everything under it and their history: only the
+  // user's app asks (tasks.delete); agents drop. Answers every id removed.
+  remove(ref: string): string[] {
+    this.writable();
+    const task = this.items.get(ref);
+    if (!task) throw bad(`No task ${ref}.`);
+    const src = this.deps.source();
+    if (src && (src.apiVersion ?? 0) < TASK_DELETE_API_VERSION) {
+      throw new RpcError(ErrorCode.other, "This Convex backend can't delete tasks yet: update it, or drop the task instead.");
+    }
+    const gone = [task, ...this.descendants(task.id)];
+    for (const t of gone) {
+      // Convex may have it (or will, from a first upload part way): it goes
+      // there too. One only ever made here just goes.
+      if (this.adopted || this.uploaded.has(t.id) || this.pending.get(t.id) !== undefined) this.deleting.add(t.id);
+      this.items.delete(t.id);
+      this.pending.delete(t.id);
+      this.uploaded.delete(t.id);
+      this.activityQueue.delete(t.id);
+      this.ready.delete(t.id);
+      this.offers.delete(t.id);
+      this.closing.delete(t.id);
+    }
+    this.save();
+    this.publish([...new Set(gone.map((t) => t.projectId))]);
+    void Promise.resolve().then(() => this.sendDeletes());
+    return gone.map((t) => t.id);
+  }
+
+  // Deletes made here, to Convex, a call's worth at a time.
+  private sendDeletes(): Promise<void> {
+    const src = !this.frozen && this.deps.on() ? this.deps.source() : undefined;
+    if (!src || !this.deleting.size || (src.apiVersion ?? 0) < TASK_DELETE_API_VERSION) return Promise.resolve();
+    this.deletingNow ??= (async () => {
+      try {
+        // After any write already on its way, which could put a row back.
+        await this.adopting?.catch(() => undefined);
+        await this.flushing;
+        while (this.deleting.size && !this.frozen) {
+          const ids = [...this.deleting].slice(0, MAX_TASKS_PER_CALL);
+          await src.post('mutation', 'sync:deleteProjectTasks', { key: src.key, runnerId: src.runnerId, ids });
+          for (const id of ids) this.deleting.delete(id);
+          this.save();
+        }
+      } catch (e) {
+        this.deps.log.warn('project tasks: deleting in Convex failed, trying again later', { error: String(e) });
+      } finally {
+        this.deletingNow = undefined;
+      }
+    })();
+    return this.deletingNow;
+  }
+
   // ------------------------------------------------------------- Convex
 
   private connect(): void {
@@ -614,6 +728,11 @@ export class ProjectTaskStore {
         for (const r of res ?? []) {
           const sent = chunk.find((t) => t.id === r.id);
           if (!sent) continue;
+          // Deleted here while this was on its way: Convex's goes next.
+          if (this.deleting.has(r.id)) {
+            this.uploaded.add(r.id);
+            continue;
+          }
           this.acknowledgeActivity(r,tasks.find(s=>s.task.id===r.id)?.activity);
           this.uploaded.add(r.id);
           const now = this.items.get(r.id);
@@ -669,7 +788,7 @@ export class ProjectTaskStore {
     const projects = new Set<string>();
     const next = new Map<string, ProjectTask>();
     for (const row of rows) {
-      if (!row || typeof row.id !== 'string') continue;
+      if (!row || typeof row.id !== 'string' || this.deleting.has(row.id)) continue;
       const local = this.items.get(row.id);
       if (this.pending.has(row.id) && local) next.set(row.id, local);
       else next.set(row.id, mergeLegacyMeta({ ...row, threadIds: row.threadIds ?? [] }, local, supportsMeta));
@@ -707,6 +826,8 @@ export class ProjectTaskStore {
         })) as PutResult[];
         const projects = new Set<string>();
         for (const r of res ?? []) {
+          // Deleted here while this was on its way: Convex's goes next.
+          if (this.deleting.has(r.id)) continue;
           const now = this.items.get(r.id);
           const packet = sent.find((s) => s.task.id === r.id);
           const was = packet?.task;
@@ -851,7 +972,7 @@ export class ProjectTaskStore {
 
   private save(): void {
     try {
-      atomicWriteFileSync(this.file, JSON.stringify({ ...(this.ready.size ? { ready: [...this.ready] } : {}), ...(this.offers.size ? { offers: [...this.offers].filter(([id]) => this.items.has(id)) } : {}), ...(this.closing.size ? { closing: [...this.closing].filter(([id]) => this.items.has(id)) } : {}), adopted: this.adopted, ...(this.activityQueue.size ? {activity:[...this.activityQueue.values()].flat()} : {}), pending: [...this.pending].map(([id, base]) => [id, base ?? null]), ...(this.uploaded.size ? { uploaded: [...this.uploaded] } : {}), tasks: [...this.items.values()] }, null, 2));
+      atomicWriteFileSync(this.file, JSON.stringify({ ...(this.ready.size ? { ready: [...this.ready] } : {}), ...(this.offers.size ? { offers: [...this.offers].filter(([id]) => this.items.has(id)) } : {}), ...(this.closing.size ? { closing: [...this.closing].filter(([id]) => this.items.has(id)) } : {}), adopted: this.adopted, ...(this.activityQueue.size ? {activity:[...this.activityQueue.values()].flat()} : {}), pending: [...this.pending].map(([id, base]) => [id, base ?? null]), ...(this.uploaded.size ? { uploaded: [...this.uploaded] } : {}), ...(this.deleting.size ? { deleting: [...this.deleting] } : {}), tasks: [...this.items.values()] }, null, 2));
     } catch (e) {
       this.deps.log.error('tasks.json not saved', { error: String(e) });
     }
@@ -1010,7 +1131,9 @@ function taskEdit(p: Record<string, unknown>): TaskEdit {
   };
 }
 
-export function taskMethods(store: ProjectTaskStore): Record<string, (p: Record<string, unknown>) => unknown> {
+// autoTitle: gives a task saved with `autoTitle` a better title, in the
+// background (task-titles.ts); the reply doesn't wait for it.
+export function taskMethods(store: ProjectTaskStore, opts: { autoTitle?: (task: ProjectTask) => void } = {}): Record<string, (p: Record<string, unknown>) => unknown> {
   return {
     'tasks.list': (p) => {
       const projectId = str(p.projectId, 'projectId');
@@ -1030,11 +1153,11 @@ export function taskMethods(store: ProjectTaskStore): Record<string, (p: Record<
       const offer = taskOffer(p.offer);
       const had = offer && store.workspace() ? store.offerTask(offer) : undefined;
       if (had) return { task: store.forDisplay(had) };
+      const task = store.create({ projectId, title, projectIds:e.projectIds, tags:e.tags, type: e.type, state: e.state, owner: e.owner, parentId: e.parentId, details: e.details, options: e.options, due: e.due, list: e.list ?? (store.workspace() && !e.parentId && !e.state && !p.projectId ? 'Backlog' : undefined), priority: e.priority, kind: e.kind, links: e.links, threadId: str(p.threadId, 'threadId'), offer, by: 'you' });
+      if (p.autoTitle === true && task.details) opts.autoTitle?.(task);
       // With its local hints, as tasks.updated sends it: the app keeps
       // whichever copy came last.
-      return {
-        task: store.forDisplay(store.create({ projectId, title, projectIds:e.projectIds, tags:e.tags, type: e.type, state: e.state, owner: e.owner, parentId: e.parentId, details: e.details, options: e.options, due: e.due, list: e.list ?? (store.workspace() && !e.parentId && !e.state && !p.projectId ? 'Backlog' : undefined), priority: e.priority, kind: e.kind, links: e.links, threadId: str(p.threadId, 'threadId'), offer, by: 'you' })),
-      };
+      return { task: store.forDisplay(task) };
     },
     'tasks.update': (p) => {
       const taskId = str(p.taskId, 'taskId');
@@ -1046,6 +1169,11 @@ export function taskMethods(store: ProjectTaskStore): Record<string, (p: Record<
       }
       return { task: store.forDisplay(store.update(taskId, taskEdit(p))) };
     },
+    'tasks.delete': (p) => {
+      const taskId = str(p.taskId, 'taskId');
+      if (!taskId) throw bad('taskId is needed.');
+      return { deleted: store.remove(taskId) };
+    },
   };
 }
 
@@ -1054,6 +1182,7 @@ export function taskMethods(store: ProjectTaskStore): Record<string, (p: Record<
 // at the handover and a kept turn can last an hour.
 export type TaskControl = {
   workspace?(): boolean;
+  offerSaved?(threadId: string, text: string): boolean;
   activity?(query: ActivityQuery): Promise<ActivityPage>;
   on(): boolean;
   list(opts?: { projectId?: string; all?: boolean }): Promise<ProjectTask[]>;

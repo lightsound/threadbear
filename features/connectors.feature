@@ -48,6 +48,16 @@ Feature: Settings › Connectors
     And Settings › Connectors lists "DeepWiki [Add]"
 
   @connectors.panel
+  Scenario: Slack needs an app of my own, and an agent sets it up with me
+    Given I have no connectors yet
+    And Slack needs an app of my own
+    When I open Settings on "connectors"
+    Then Settings › Connectors lists "Slack: Needs your own Slack app [Set up with an agent]"
+    And Settings › Connectors doesn't list "Slack [Add]"
+    When I press "Start a thread that helps you make your own Slack app" in Settings
+    Then the thread "Set up Slack" is open
+
+  @connectors.panel
   Scenario: I can reconnect on a shared host and see each account once
     Given the same host reports my connectors both ways
     When I open Settings on "connectors"

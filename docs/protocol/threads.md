@@ -441,7 +441,7 @@ next one keeps its own (`interruptedCeilings`), which the combined message
 carries when it's merged in, so a raise meanwhile has them withheld with a
 `system.note` rather than sent at the raised mode. Raised to Full by Mike
 (not an agent) while a turn runs, and its model goes on after the CLI has
-taken Full (a Claude CLI once it acks the mode with its sandbox off, an ACP
+taken Full (a Claude CLI once it acks the mode, an ACP
 agent once it's in its Full session mode with no switch going; never a
 Codex turn, whose sandbox stays as it started; not a compaction), that
 turn ends `carryCeiling` as it ends, unless it was stopped or the thread is
@@ -675,11 +675,14 @@ itself), the runner checks:
   its worktree that has a remote, which no remote branch contains;
 - `unmerged`: commits it pushed there that are on an `origin` branch but
   not on `origin/HEAD` (or `origin/main`, `origin/master`), one line per
-  branch, at most three. For a GitHub remote the runner asks `gh pr list
-  -R <owner/repo> --head <branch>` (from a temp folder, so the repo's git
+  branch, at most three. For a GitHub remote the runner asks `gh api
+  repos/<owner/repo>/pulls` for the newest PR from `origin`'s owner's
+  branch (from a temp folder, so the repo's git
   config never runs; kept a minute): an open PR names itself ("PR #1092 in
-  website is still a draft"), and a merged or closed one whose head is
-  still the branch's tip drops the line, as a squash merge leaves the
+  website is still a draft"), by the GitHub name of the repo it's in, not
+  the checkout's folder (a worktree's can be anything), and a merged or
+  closed one whose head is still the branch's tip drops the line, as a
+  squash merge leaves the
   commits off main (one from before newer pushes doesn't). In a fork (an
   `upstream` remote that's another GitHub repo) it asks there too, for a PR
   from `origin`'s owner: an open one names itself, one merged at the
@@ -736,6 +739,20 @@ check still going). It's checked again, for a card that has one, after an
 action runs on the thread (Land), when a client subscribes to it (at most
 every 5 seconds), and when a thread it started completes a turn or is
 archived. Clients show an unknown `kind` as its `text`.
+
+An `unmerged` one naming an open PR also has `url` (the PR's address,
+`https://github.com/<owner>/<repo>/pull/<n>`, in the repo the PR is in:
+`upstream`'s for a fork), `label` (the chip's words, `<repo> #<n>`, as
+`components-submissions-directory #59`) and `after` (the words after it,
+`isn't merged` or `is still a draft`). Two checkouts of one GitHub repo
+(a clone and a worktree with another folder name) give one line, as the
+check keeps only the first loose end for each `url` (since 17 Dec 2026,
+when one PR showed twice under two folder names). `text` is still the
+whole line, for older apps. A client that knows these fields draws
+`label` as a PR chip opening `url`, then `after`; one that doesn't
+shows `text`. They stay on this runner's summary: the backend row (below)
+keeps only `kind`, `text`, `threadId` and `at`, so the phone, the website
+and another runner's relay show `text`.
 
 The Mac app lists them under "Still open" (a `thread` one links
 `thread:<id>`); `scheduled` ones alone go under "Coming back". With none
@@ -1008,7 +1025,11 @@ own secret questions were declined (Codex approvals). Now:
   and `GIT_ASKPASS` work without the value ever being in a command line.
   Otherwise the agent reads the file inside its command
   (`TOKEN="$(cat <file>)" wrangler whoami`). The tool's text tells it
-  never to print it. Declined, timed out, or the turn stopped: it says so,
+  never to print it. The file is in `secrets/`, so in a Claude thread
+  below Full access the runner refuses a command or file tool naming it,
+  as it does the rest of that folder, and in Auto Claude's classifier is
+  told not to read it: there the agent's commands can't use the answer,
+  as before 17 Dec 2026. On Full access they read it. Declined, timed out, or the turn stopped: it says so,
   and the agent can ask again.
 - **What the card promises.** The value is kept out of the chat, not out
   of the agent's reach: its commands can read the file, and a command

@@ -1448,6 +1448,9 @@ fn pane_payload(
         "options": options,
         "draft": { "notes": {} },
     });
+    if review.options.iter().any(|o| o.question.is_some()) {
+        review_obj["tabbed"] = json!(true);
+    }
     if let Some(note) = &review.note {
         review_obj["note"] = json!(note);
     }

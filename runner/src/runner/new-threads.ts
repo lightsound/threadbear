@@ -359,7 +359,7 @@ export const newThreadsPart = {
     }
     accountId ??= this.defaultAccountId();
     const account = this.accounts.get(accountId);
-    if (!account) throw new RpcError(ErrorCode.accountNotFound, `No account called ${accountId}`);
+    if (!account) throw new RpcError(ErrorCode.accountNotFound, accountId === 'codex-main' ? this.formatLoginNotice(accountId, 'codex') : `No account called ${accountId}`);
     const fallbackModel = usesFallback ? this.scheduleFallbackModel(account, this.clock.now()) : undefined;
     if (usesFallback) model = fallbackModel ?? undefined;
     this.checkProvider(account);

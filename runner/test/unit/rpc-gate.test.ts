@@ -128,7 +128,7 @@ const READS = [
   'threads.highlights', 'prWatch.list', 'threads.commands', 'threads.contextUsage', 'buttons.list', 'reviews.list', 'reviews.get', 'pools.list',
   'schedules.list', 'schedules.preview', 'runners.list', 'runners.stats', 'remoteThreads.list', 'projects.list', 'projects.get',
   'instructions.get', 'librarian.status', 'settings.get', 'starredModels.get', 'userPrefs.get', 'runner.status', 'upstream.status',
-  'clis.list', 'connectors.status', 'plugins.list', 'usage.stats', 'media.import',
+  'clis.list', 'connectors.status', 'connectors.serviceStatus', 'plugins.list', 'usage.stats', 'media.import',
 ];
 
 test('the reads, and only these, are open to every thread as they are asked: any mode, held back by an email, or one the runner no longer has', () => {
@@ -140,6 +140,16 @@ test('the reads, and only these, are open to every thread as they are asked: any
       assert.deepEqual(gate.check(caller, method, { threadId: THEM.full, path: '/tmp/x.png' }), { threadId: THEM.full, path: '/tmp/x.png' }, `${caller} ${method}`);
     }
   }
+});
+
+test("a connection's app keys: Auto and Full may save them, as the thread they are, never another; Ask, Plan and a held thread may not", () => {
+  const { gate } = world();
+  for (const m of ['full', 'auto'] as const) {
+    assert.deepEqual(gate.check(ME[m], 'connectors.saveClient', { id: 'slack', secretFile: '/s', byThread: THEM.full }), { id: 'slack', secretFile: '/s', byThread: ME[m] }, m);
+  }
+  for (const m of ['ask', 'plan'] as const) refused(() => gate.check(ME[m], 'connectors.saveClient', { id: 'slack' }), /saving a connection's app keys needs the user's OK/, m);
+  refused(() => gate.check(HELD, 'connectors.saveClient', { id: 'slack' }), OUTSIDE_KEY_REFUSED);
+  refused(() => gate.check(GONE, 'connectors.saveClient', { id: 'slack' }), /can only read/);
 });
 
 test('auth.whoami says which thread, its mode now, and whether it is limited', () => {

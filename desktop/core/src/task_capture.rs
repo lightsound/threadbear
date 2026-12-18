@@ -211,9 +211,187 @@ pub fn suggested_projects(
         .unwrap_or_default()
 }
 
+/// Typed text this short (in UTF-16 units, as the runner counts a title) and
+/// on one line is the task's title as it stands.
+pub const KEEP_AS_TITLE: usize = 60;
+
+/// What the New task box saves for what was typed into it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct CapturedTask {
+    pub title: String,
+    /// All of the typed text, when the title isn't all of it.
+    pub details: Option<String>,
+    /// The runner gives it a better title in the background
+    /// (`tasks.create`'s `autoTitle`, docs/protocol/projects.md).
+    pub auto_title: bool,
+}
+
+/// Short text is the title. Anything longer (a dictated paragraph) saves at
+/// once with a rough title from its first words and all of it as details,
+/// so nobody waits on a model and nothing is turned down for its length.
+pub fn captured_task(text: &str) -> CapturedTask {
+    let text = text.trim();
+    if !text.contains('\n') && utf16_len(text) <= KEEP_AS_TITLE {
+        return CapturedTask {
+            title: text.to_owned(),
+            details: None,
+            auto_title: false,
+        };
+    }
+    CapturedTask {
+        title: rough_title(text),
+        details: Some(text.to_owned()),
+        auto_title: true,
+    }
+}
+
+/// How dictated tasks start, which a title can do without.
+const OPENINGS: &[&str] = &[
+    "i need to ",
+    "i want to ",
+    "i have to ",
+    "i've got to ",
+    "i gotta ",
+    "i should ",
+    "we need to ",
+    "we want to ",
+    "we have to ",
+    "we should ",
+    "need to ",
+    "remember to ",
+    "don't forget to ",
+    "can you ",
+    "could you ",
+    "please ",
+];
+
+/// Where the reason starts, after what's to be done.
+const REASONS: &[&str] = &[
+    " so that ",
+    " so we ",
+    " so i ",
+    " so it ",
+    " so they ",
+    " because ",
+    ", so ",
+];
+
+fn utf16_len(text: &str) -> usize {
+    text.chars().map(char::len_utf16).sum()
+}
+
+/// The first sentence of the first line, without its opening or its reason,
+/// cut at a word to fit `KEEP_AS_TITLE`.
+fn rough_title(text: &str) -> String {
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or_default();
+    let end = [". ", "! ", "? "]
+        .iter()
+        .filter_map(|p| {
+            line.find(p)
+                .map(|at| if p.starts_with('?') { at + 1 } else { at })
+        })
+        .min()
+        .unwrap_or(line.len());
+    let mut title = &line[..end];
+    while let Some(opening) = OPENINGS.iter().find(|p| {
+        title
+            .get(..p.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(p))
+    }) {
+        title = &title[opening.len()..];
+    }
+    // ASCII lowercasing keeps every byte where it was.
+    let lower = title.to_ascii_lowercase();
+    if let Some(at) = REASONS
+        .iter()
+        .filter_map(|p| lower.find(p))
+        .filter(|&at| at >= 12)
+        .min()
+    {
+        title = &title[..at];
+    }
+    let mut title = clip_at_word(title, KEEP_AS_TITLE);
+    if title.is_empty() {
+        title = clip_at_word(line, KEEP_AS_TITLE);
+    }
+    let mut chars = title.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+/// At most `max` UTF-16 units, cut back to the last space when one is past
+/// halfway, without trailing punctuation.
+fn clip_at_word(text: &str, max: usize) -> String {
+    let tidy = |s: &str| {
+        s.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '.' | ',' | ';' | ':' | '-'))
+            .to_owned()
+    };
+    if utf16_len(text) <= max {
+        return tidy(text);
+    }
+    let mut units = 0;
+    let cut = text
+        .char_indices()
+        .find(|(_, c)| {
+            units += c.len_utf16();
+            units > max
+        })
+        .map_or(text.len(), |(at, _)| at);
+    let head = &text[..cut];
+    match head.rfind(char::is_whitespace) {
+        Some(space) if space > cut / 2 => tidy(&head[..space]),
+        _ => tidy(head),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_text_is_the_title_and_long_text_saves_with_a_rough_one() {
+        let short = captured_task("  Fix the login bug ");
+        assert_eq!(short.title, "Fix the login bug");
+        assert_eq!(short.details, None);
+        assert!(!short.auto_title);
+
+        let said = "I need to register for the Acme drone photo offer so we can make some money from my pics.";
+        let long = captured_task(said);
+        assert_eq!(long.title, "Register for the Acme drone photo offer");
+        assert_eq!(long.details.as_deref(), Some(said));
+        assert!(long.auto_title);
+    }
+
+    #[test]
+    fn a_second_line_means_the_runner_titles_it() {
+        let task = captured_task("Pick a venue\nSomewhere near the station");
+        assert_eq!(task.title, "Pick a venue");
+        assert!(task.auto_title);
+    }
+
+    #[test]
+    fn rough_titles_keep_questions_and_fit_the_runner_limit() {
+        assert_eq!(
+            rough_title("Should we move the backups to Postgres? It keeps falling over at night"),
+            "Should we move the backups to Postgres?"
+        );
+        let rambling = "look into why the phone app shows the Mac as offline after three minutes even when it is fine";
+        let title = rough_title(rambling);
+        assert_eq!(
+            title,
+            "Look into why the phone app shows the Mac as offline after"
+        );
+        assert!(utf16_len(&title) <= KEEP_AS_TITLE);
+        let emoji = rough_title(&"🌱".repeat(70));
+        assert!(utf16_len(&emoji) <= KEEP_AS_TITLE);
+        assert!(!emoji.is_empty());
+    }
 
     fn order(query: &str, titles: &[&str]) -> Vec<usize> {
         rank_choices(query, titles)

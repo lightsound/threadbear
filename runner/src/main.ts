@@ -59,6 +59,7 @@ import { Reinstaller } from './reinstall.ts';
 import { MacScreen } from './mac-screen.ts';
 import { Projects, drainProjectMethods, projectMethods } from './projects.ts';
 import { ProjectTaskStore, drainTaskMethods, taskMethods, type TasksSource } from './project-tasks-store.ts';
+import { titleTask } from './task-titles.ts';
 import { LivePagesStore, livePageMethods, wireLivePages, type HostedPage } from './live-pages-store.ts';
 import { Librarian, librarianMethods } from './librarian.ts';
 import { connectorAnswer } from './shared-panel.ts';
@@ -525,7 +526,7 @@ async function main(): Promise<void> {
       if (!st?.rt.turn) return 'expired';
       const answer = await runner.requestApproval(st, st.rt.generation, {
         name: 'mcp__threadbear_shared__' + record.tool,
-        title: record.tool.endsWith('__send_message') ? 'Send this message once?' : 'Allow ' + record.tool + ' once?',
+        title: record.tool.endsWith('send_message') ? 'Send this message once?' : 'Allow ' + record.tool + ' once?',
         input: JSON.parse(record.argsJson),
         signal,
         canAlwaysAllow: false,
@@ -538,6 +539,10 @@ async function main(): Promise<void> {
       }
       return connectorAnswer(answer);
     },
+    startSetup: (p) => runner.create({ text: p.text, title: p.title, worktree: false, startedBy: { kind: 'runner', label: 'Connectors', why: p.title } }).thread,
+    askedDir: () => runner.secrets.dir,
+    answerOwner: (name) => runner.secrets.ownerOf(name),
+    answerUsed: (name) => runner.secrets.forget(name),
   });
   const sessionMcpServers = (opts?: { threadId?: string; provider?: string; login?: string }): Record<string, RunnerMcpServer> => {
     const out: Record<string, RunnerMcpServer> = {};
@@ -557,7 +562,7 @@ async function main(): Promise<void> {
     registry,
     log,
     mcpServersFor: (threadId) => ({
-      [SERVER_NAME]: threadbearMcpServer(router(), threadId, scheduleControl(), projectControl(), appRestarts, () => cfg.bulletReplies, () => cfg.oneReply, () => cfg.connectorsUrl, gatewayHealth, remoteControl, vaultTools, () => taskControl),
+      [SERVER_NAME]: threadbearMcpServer(router(), threadId, scheduleControl(), projectControl(), appRestarts, () => cfg.bulletReplies, () => cfg.oneReply, () => cfg.connectorsUrl, gatewayHealth, remoteControl, vaultTools, () => taskControl, experimentOn(cfg.home, 'multiReview')),
       ...Object.fromEntries(
         Object.entries(sessionMcpServers({threadId,provider:'claude'})).map(([name, server]) => [
           name,
@@ -579,7 +584,7 @@ async function main(): Promise<void> {
   // What Codex and ACP agents get beside the tools: the rich blocks and
   // live pages.
   const richGuidance = () => `${RICH_BLOCKS_LINE} ${LIVE_PAGES_LINE} ${WEB_PAGES_LINE}`;
-  const codexStyleTools = (threadId: string, unreadRefusal?: 'nextPrompt') => buildThreadbearTools(router(), threadId, Date.now, scheduleControl(), projectControl(), appRestarts, { provider: 'codex', ...(unreadRefusal ? { unreadRefusal } : {}), bulletReplies: () => cfg.bulletReplies, oneReply: () => cfg.oneReply, gateway: () => cfg.connectorsUrl, gatewayHealth, remote: remoteControl, memory: vaultTools, tasks: () => taskControl });
+  const codexStyleTools = (threadId: string, unreadRefusal?: 'nextPrompt') => buildThreadbearTools(router(), threadId, Date.now, scheduleControl(), projectControl(), appRestarts, { provider: 'codex', ...(unreadRefusal ? { unreadRefusal } : {}), bulletReplies: () => cfg.bulletReplies, oneReply: () => cfg.oneReply, gateway: () => cfg.connectorsUrl, gatewayHealth, remote: remoteControl, memory: vaultTools, tasks: () => taskControl, multiReview: experimentOn(cfg.home, 'multiReview') });
   // One app-server per live Codex thread, each starting what E says is
   // current, with the same threadbear tools as dynamic tools.
   const codex = new CodexAdapter({
@@ -666,6 +671,22 @@ async function main(): Promise<void> {
     hosted: () => hostedPages(),
     publish: (n) => runner.publish(n),
   });
+  // The done card's Tasks strip for the phone and the website (sync.ts
+  // doneTasks; docs/protocol/task-workspace.md, "On the phone and the website").
+  const doneTaskCard = {
+    shown: (threadId: string, next: readonly string[], pickOne: boolean) => taskStore.doneTasks(threadId, next, pickOne),
+    threads: () => taskStore.doneTaskThreads(),
+    on: () => taskStore.workspace(),
+    track: (threadId: string, row: string) => {
+      // Its projects that aren't archived, as the Mac's tick takes them.
+      const live = (runner.peek(threadId).projects ?? []).map((p) => p.id).filter((id) => { const p = projects.find(id); return p && !p.archived; }).slice(0, 12);
+      taskStore.trackOffer(threadId, row, live);
+    },
+    setClosing: (threadId: string, taskId: string, on: boolean) => {
+      if (!taskStore.workspace()) throw new Error('Tasks is off on this Mac.');
+      taskStore.setClosing(taskId, on, threadId);
+    },
+  };
   // What the task tools drive: the new runner's tasks once this one hands over.
   const taskControl = taskRouter(taskStore, () => primaryLink, { draining: () => draining });
   // Presence as the Convex mirror last checked it, for the line a phone
@@ -1385,7 +1406,7 @@ async function main(): Promise<void> {
             saving: () => saveHold?.saving ?? false,
           },
         }
-      : { sample: machineSampler(cfg.home), schedules: scheduler, pools: sharedPools, memory: memorySync, sharedUsage: usage, taskWorkspace: () => taskStore.workspace(), screen: () => screen.info() }),
+      : { sample: machineSampler(cfg.home), schedules: scheduler, pools: sharedPools, memory: memorySync, sharedUsage: usage, taskWorkspace: () => taskStore.workspace(), doneTasks: doneTaskCard, screen: () => screen.info() }),
     // The sidebar's list carries what the relay has changed that the
     // backend's rows don't show yet (relay.ts overlay); made below.
     publish: (n) => {
@@ -1894,7 +1915,12 @@ async function main(): Promise<void> {
     ...restartMethods(restarter),
     ...scheduleMethods(scheduler),
     ...projectMethods(projects),
-    ...taskMethods(taskStore),
+    ...taskMethods(taskStore, {
+      autoTitle: (task) => {
+        titleTask({ generate: (p) => models.generate(p), find: (id) => taskStore.find(id), update: (id, e) => taskStore.update(id, e), log, cwd: (t) => projects.find(t.projectId)?.folders[0] }, task)
+          .catch((err: unknown) => log.warn('task title failed', { taskId: task.id, error: String(err) }));
+      },
+    }),
     ...livePageMethods(livePages, livePagesOn),
     ...drainProjectMethods(projects),
     ...drainTaskMethods(taskStore),
@@ -1982,6 +2008,18 @@ async function main(): Promise<void> {
     if (copyOfReal || box) throw new Error('Shared connections are unavailable on this runner.');
     if (params.action === 'enable' || params.action === 'disable' || params.action === 'reload') runner.dropSpare('shared connections changed');
     return shared.configure(params);
+  };
+  // A setup thread's app keys (connector-setups/): rpc-gate.ts lets Auto
+  // and Full threads call it, and sets byThread to the caller.
+  methods['connectors.saveClient'] = async (params) => {
+    if (copyOfReal || box) throw new Error('Shared connections are unavailable on this runner.');
+    const saved = await shared.saveClient(params);
+    runner.dropSpare('shared connections changed');
+    return saved;
+  };
+  methods['connectors.serviceStatus'] = (params) => {
+    if (copyOfReal || box) throw new Error('Shared connections are unavailable on this runner.');
+    return shared.setupStatus(params.id);
   };
   // The Data view of a page with tables (API 123): its tables with their row
   // counts, a page of one table's rows, or removing one row. The app only;
@@ -2450,8 +2488,6 @@ async function main(): Promise<void> {
       .then((rs) => (runnerNames = new Map(rs.map((r) => [r.id, r.name]))))
       .catch(() => undefined);
   runner.runnerNames = (id) => runnerNames.get(id);
-  // The main Mac takes moved threads in at most Ask (runner/moves.ts).
-  runner.movedInAtMostAsk = () => Boolean(sync.ownerKey());
   // A card only this runner's own app can allow is put up only while it
   // has one (app-seen.ts).
   runner.appCanAllow = () => (rpcServer?.appConnected() ?? false) || appSeen.recently();

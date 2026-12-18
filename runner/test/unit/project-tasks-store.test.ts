@@ -10,22 +10,33 @@ import { taskLines } from '../../src/threadbear-mcp.ts';
 import { FakeClock } from '../../src/clock.ts';
 import { nullLogger } from '../../src/log.ts';
 import type { Notification } from '../../src/runner.ts';
+import { titleTask } from '../../src/task-titles.ts';
 
 // docs/protocol/projects.md, "Tasks".
 
 type Put = { tasks: { task: ProjectTask; baseRev?: number }[]; adopt?: boolean };
 
 // A stand-in for Convex's projectTasks table, with putProjectTasks' rev rule.
-function fakeConvex() {
+function fakeConvex(opts: { apiVersion?: number } = {}) {
   const rows = new Map<string, ProjectTask>();
   const listeners: ((v: unknown) => void)[] = [];
   const calls: Put[] = [];
+  const deletes: string[][] = [];
   let failing = false;
   const notify = () => listeners.forEach((l) => l([...rows.values()]));
   const source: TasksSource = {
     key: 'k',
     runnerId: 'r',
+    ...(opts.apiVersion ? { apiVersion: opts.apiVersion } : {}),
     post: async (_kind, fn, args) => {
+      if (fn === 'sync:deleteProjectTasks') {
+        if (failing) throw new Error('offline');
+        const ids = (args as unknown as { ids: string[] }).ids;
+        deletes.push(ids);
+        for (const id of ids) rows.delete(id);
+        queueMicrotask(notify);
+        return ids;
+      }
       assert.equal(fn, 'sync:putProjectTasks');
       if (failing) throw new Error('offline');
       const a = args as unknown as Put;
@@ -49,7 +60,7 @@ function fakeConvex() {
       return () => listeners.splice(listeners.indexOf(onUpdate), 1);
     },
   };
-  return { rows, calls, source, notify, fail: (f: boolean) => (failing = f) };
+  return { rows, calls, deletes, source, notify, fail: (f: boolean) => (failing = f) };
 }
 
 function make(opts: { source?: () => TasksSource | undefined; home?: string; on?: boolean; workspace?: boolean } = {}) {
@@ -665,6 +676,49 @@ test('workspace capture, several projects, local activity and comments survive r
   assert.throws(() => taskMethods(make().store)['tasks.create']({ title: 'Off' }), /projectId/);
 });
 
+test('a task saved with autoTitle keeps its rough title until the model gives a better one', async () => {
+  const { store } = make({ workspace: true });
+  const said = 'I need to register for the Acme drone photo offer so we can make some money from my pics.';
+  const asked: ProjectTask[] = [];
+  const rpc = taskMethods(store, { autoTitle: (t) => asked.push(t) });
+  const { task } = rpc['tasks.create']({ title: 'Register for the Acme drone photo offer', details: said, autoTitle: true }) as { task: ProjectTask };
+  rpc['tasks.create']({ title: 'Short one', autoTitle: true });
+  rpc['tasks.create']({ title: 'Typed title', details: 'Typed details' });
+  assert.deepEqual(asked.map((t) => t.id), [task.id], 'only a task with details and autoTitle is titled');
+
+  let answer: string | undefined = 'Title: Register for the Acme photo offer.';
+  const prompts: string[] = [];
+  const deps = {
+    generate: async (p: { prompt: string }) => {
+      prompts.push(p.prompt);
+      return answer === undefined ? { ok: false as const, reason: 'no-room' as const, message: 'out' } : { ok: true as const, value: answer, model: 'haiku' };
+    },
+    find: (id: string) => store.get(id),
+    update: (id: string, e: Parameters<typeof store.update>[1]) => store.update(id, e),
+    log: nullLogger,
+  };
+  assert.equal(await titleTask(deps, asked[0]), 'Register for the Acme photo offer');
+  assert.match(prompts[0], /make some money from my pics/, 'the model reads the details');
+  assert.equal(store.get(task.id)!.title, 'Register for the Acme photo offer');
+  assert.equal(store.get(task.id)!.details, said, 'the words stay as they were said');
+  const log = await store.activity({ taskId: task.id });
+  assert.equal(log.items.at(-1)?.by, 'librarian');
+
+  // Renamed while the model thought: Mike's title stays.
+  const second = rpc['tasks.create']({ title: 'Rough', details: said, autoTitle: true }) as { task: ProjectTask };
+  store.update(second.task.id, { title: 'Mine', by: 'you' });
+  assert.equal(await titleTask(deps, second.task), undefined);
+  assert.equal(store.get(second.task.id)!.title, 'Mine');
+
+  // No room, or an answer too long to be a title: the rough one stays.
+  const third = rpc['tasks.create']({ title: 'Rough', details: said, autoTitle: true }) as { task: ProjectTask };
+  answer = undefined;
+  assert.equal(await titleTask(deps, third.task), undefined);
+  answer = 'word '.repeat(30);
+  assert.equal(await titleTask(deps, third.task), undefined);
+  assert.equal(store.get(third.task.id)!.title, 'Rough');
+});
+
 test('activity uploads with the change once, even across an offline restart', async () => {
   const cx = fakeConvex();
   cx.source.apiVersion = 141;
@@ -771,6 +825,8 @@ test('a task saved from a done card offer remembers its row here, so the card sa
   const { task } = rpc['tasks.create']({ title: 'Write the popup pages for the next release', projectIds: ['p1'], offer: { threadId: 'th1', text: row } }) as { task: ProjectTask };
   assert.deepEqual([task.list, task.threadIds, task.by], ['Backlog', [], 'you']);
   assert.deepEqual(store.openOffers('th1', next), ['TRACK: Check the bank']);
+  assert.equal(store.offerSaved('th1', row), true);
+  assert.equal(store.offerSaved('th2', row), false);
   assert.deepEqual(store.openOffers('th2', next), [row, 'TRACK: Check the bank'], 'another thread offering the same words is its own offer');
   // Shown on the task like a ready hint, in lists and in what's published.
   assert.deepEqual((store.forDisplay(store.get(task.id)!) as { offer?: unknown }).offer, { threadId: 'th1', text: row });
@@ -791,6 +847,41 @@ test('a task saved from a done card offer remembers its row here, so the card sa
   assert.deepEqual(make({ workspace: false }).store.openOffers('th1', next), []);
 });
 
+// docs/protocol/task-workspace.md, "On the phone and the website".
+test("a done card's Tasks strip as the phone and website see it, and their ticks, do what the Mac's do", () => {
+  const { store } = make({ workspace: true });
+  const long = 'Track: ' + 'Write the popup pages for the next release and check every one on a narrow phone screen';
+  const next = ['Track: Turn on import sorting in CI', 'Rename the helper file', long];
+  // Nothing yet to close, two offers, neither added.
+  assert.deepEqual(store.doneTasks('th1', next), { closes: [], offers: [{ text: next[0] }, { text: long }] });
+  assert.equal(store.doneTasks('th1', next, true), undefined, 'a pick-one card offers no tasks');
+  assert.equal(store.doneTasks('th1', ['Rename the helper file']), undefined);
+  // A tick from the phone saves it as the Mac's does: Backlog, the thread's
+  // projects, the title cut to 80 with the whole text kept.
+  const added = store.trackOffer('th1', long, ['p1']);
+  assert.deepEqual([added.list, added.projectIds, added.by, added.threadIds], ['Backlog', ['p1'], 'you', []]);
+  assert.equal(added.title.length <= 80 && long.slice(7).startsWith(added.title), true);
+  assert.equal(added.details, long.slice(7));
+  assert.equal(store.trackOffer('th1', long, ['p1']).id, added.id, 'a second tick is the same task');
+  assert.equal(store.trackOffer('th1', next[0]!, []).projectId, 'unfiled');
+  assert.throws(() => store.trackOffer('th1', 'Rename the helper file', []), /offer is/);
+  // A finished task of the user's waits to close, and shows ticked.
+  const mine = store.create({ projectId: 'p1', title: 'Release notes page', by: 'you' });
+  store.update(mine.id, { state: 'done', by: 'agent', addThread: 'th1' });
+  const shown = store.doneTasks('th1', next)!;
+  assert.deepEqual(shown.closes, [{ taskId: mine.id, number: mine.number, title: 'Release notes page', on: true }]);
+  assert.deepEqual(shown.offers.map((o) => o.number), [store.offerTask({ threadId: 'th1', text: next[0]! })!.number, added.number]);
+  assert.ok(store.doneTaskThreads().has('th1'));
+  // An untick names the thread whose card it was on.
+  assert.throws(() => store.setClosing(mine.id, false, 'th2'), /isn't waiting to close/);
+  store.setClosing(mine.id, false, 'th1');
+  assert.equal(store.doneTasks('th1', [])!.closes[0]!.on, false);
+  // Closed some other way, it goes from the strip.
+  store.update(mine.id, { state: 'done' });
+  assert.equal(store.doneTasks('th1', []), undefined);
+  assert.equal(make({ workspace: false }).store.doneTasks('th1', next), undefined);
+});
+
 test('the Tasks brief separates ongoing work from optional suggestions, including when a task is linked', () => {
   const { store } = make({ workspace: true });
   const work = store.create({ projectId: 'p1', title: 'Add offline support', by: 'you', threadId: 'linked' });
@@ -804,4 +895,65 @@ test('the Tasks brief separates ongoing work from optional suggestions, includin
     assert.match(brief, /list_tasks/);
     assert.equal(brief.includes(work.id), id === 'linked');
   }
+});
+
+test('deleting a task takes it and its subtasks out for good, here and in Convex, even offline across a restart', async () => {
+  const cx = fakeConvex({ apiVersion: 146 });
+  const { store, home } = make({ source: () => cx.source });
+  store.start();
+  await settle();
+  const parent = store.create({ projectId: 'p1', title: 'Parent', by: 'you' });
+  const child = store.create({ projectId: 'p1', title: 'Child', parentId: parent.id, by: 'you' });
+  const other = store.create({ projectId: 'p1', title: 'Stays', by: 'you' });
+  await settle();
+  assert.ok(cx.rows.has(parent.id) && cx.rows.has(child.id));
+  cx.fail(true);
+  const deleted = taskMethods(store)['tasks.delete']({ taskId: parent.id }) as { deleted: string[] };
+  assert.deepEqual(new Set(deleted.deleted), new Set([parent.id, child.id]));
+  assert.equal(store.get(parent.id), undefined);
+  assert.equal(store.get(child.id), undefined);
+  // Convex still has them, and its snapshot doesn't bring them back.
+  await settle();
+  cx.notify();
+  await settle();
+  assert.equal(store.get(parent.id), undefined);
+  assert.ok(store.get(other.id));
+  // Kept across a restart until Convex has deleted them too.
+  store.stop();
+  cx.fail(false);
+  const again = make({ home, source: () => cx.source });
+  again.store.start();
+  await settle();
+  assert.equal(cx.rows.has(parent.id), false);
+  assert.equal(cx.rows.has(child.id), false);
+  assert.ok(cx.rows.has(other.id));
+  assert.equal(again.store.get(parent.id), undefined);
+  const saved = JSON.parse(fs.readFileSync(path.join(home, 'tasks.json'), 'utf8')) as { deleting?: string[] };
+  assert.equal(saved.deleting, undefined);
+  again.store.stop();
+});
+
+test("against a backend before API 146 a delete is refused, and the task stays", async () => {
+  const cx = fakeConvex();
+  const { store } = make({ source: () => cx.source });
+  store.start();
+  await settle();
+  const t = store.create({ projectId: 'p1', title: 'Keep me', by: 'you' });
+  assert.throws(() => store.remove(t.id), (e: unknown) => e instanceof RpcError && /drop the task instead/.test(e.message));
+  assert.ok(store.get(t.id));
+  store.stop();
+});
+
+test('a task Convex never had is just deleted, with nothing left to send', () => {
+  const { store, home, sent } = make();
+  const t = store.create({ projectId: 'p1', title: 'Local only', by: 'you' });
+  assert.deepEqual(store.remove(t.id), [t.id]);
+  assert.equal(store.get(t.id), undefined);
+  assert.throws(() => store.remove(t.id), /No task/);
+  const saved = JSON.parse(fs.readFileSync(path.join(home, 'tasks.json'), 'utf8')) as { deleting?: string[]; tasks: ProjectTask[] };
+  assert.equal(saved.deleting, undefined);
+  assert.equal(saved.tasks.length, 0);
+  const last = sent.at(-1) as { method: string; params: { tasks: ProjectTask[] } };
+  assert.equal(last.method, 'tasks.updated');
+  assert.equal(last.params.tasks.length, 0);
 });

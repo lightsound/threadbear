@@ -789,10 +789,16 @@ fn step(
             window.render_frame(cx);
             Ok(json!(said))
         }
-        // The keys beside the buttons as if ⌘ were held (key_hints.rs).
+        // Send the modifier through the focused view. Forcing the hints on
+        // would miss a dialog that never hears Command.
         "hints" => {
             let on = cmd["on"].as_bool().unwrap_or(true);
-            app.update(cx, |t, cx| t.hints_command(on, cx));
+            // A scripted shortcut sends only the keystroke. Release its
+            // modifiers first so this is a fresh press even after a shortcut.
+            window.change_modifiers(Modifiers::default(), cx);
+            if on {
+                window.change_modifiers(Modifiers::secondary_key(cx), cx);
+            }
             Ok(json!(format!("ok {}", crate::key_hints::showing())))
         }
         // The activity bar's panels, as the Swift app's commands of these names.
@@ -938,6 +944,33 @@ fn step(
                 })
                 .collect();
             Ok(json!(list))
+        }
+        "task-capture-layout" => {
+            window.render_frame(cx);
+            let row = window.try_find("task-save-row").ok_or("no Save row")?;
+            let save = window
+                .find_all("task-capture-save")
+                .into_iter()
+                .find(|button| button.path().starts_with(row.path()))
+                .ok_or("no Save button")?;
+            let dialog = window
+                .find_all("surface")
+                .into_iter()
+                .find(|surface| row.path().starts_with(surface.path()))
+                .ok_or("no dialog")?;
+            let painted = gpui_kit::base::test_support::texts(window);
+            let keys: Vec<_> = painted
+                .iter()
+                .filter(|t| t.visible() && t.path().starts_with(dialog.path()))
+                .map(|t| t.text())
+                .filter(|text| text.starts_with("⌘⇧"))
+                .collect();
+            // The divider and the dialog border are both one point.
+            Ok(json!({
+                "above": f32::from(save.bounds().top() - row.bounds().top()) - 1.,
+                "below": f32::from(dialog.bounds().bottom() - save.bounds().bottom()) - 1.,
+                "keys": keys,
+            }))
         }
         "new-thread-chart-gap" => {
             window.render_frame(cx);

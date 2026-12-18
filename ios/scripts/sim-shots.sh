@@ -8,6 +8,7 @@
 #
 #   ios/scripts/sim-shots.sh [dir] [--dark]
 #   SIM_NAME="Threadbear App Store" ios/scripts/sim-shots.sh ios/appstore/screenshots
+#   SHOTS="tasks tasks-grouped" ios/scripts/sim-shots.sh   only the shots named
 set -euo pipefail
 cd "$(dirname "$0")/.."
 OUT=${1:-/tmp/tb-shots}
@@ -31,6 +32,7 @@ xcrun simctl install "$SIM" "$DD/Build/Products/Debug-iphonesimulator/Threadbear
 # shot <name> [launch args...]: on the sample threads, unless the first arg is --unpaired.
 shot() {
   local name=$1; shift
+  [[ -n "${SHOTS:-}" && " $SHOTS " != *" $name "* ]] && return 0
   local args=(-ThreadbearFake)
   [[ "${1:-}" == --unpaired ]] && { args=(); shift; }
   xcrun simctl launch --terminate-running-process "$SIM" com.mikecann.threadbear "${args[@]}" "$@" >/dev/null
@@ -39,13 +41,17 @@ shot() {
   echo "$OUT/$name.png"
 }
 shot inbox
+shot inbox-tasks -ThreadbearTaskWorkspace
 shot search -ThreadbearSearch settings
 shot approval -ThreadbearOpen a1
 shot question -ThreadbearOpen a2
 shot reply -ThreadbearOpen a3
 shot running -ThreadbearOpen a5
 shot folded -ThreadbearOpen a8
+shot done-tasks -ThreadbearOpen a4
 shot project -ThreadbearProject p_garden
+shot tasks -ThreadbearTasks
+shot tasks-grouped -ThreadbearTasks -taskGroup status -taskShowClosed YES
 shot december -ThreadbearOpen a5 -ThreadbearBearDate 2026-12-24T12:00
 shot dictating -ThreadbearOpen a3 -ThreadbearDictating
 shot typing-out -ThreadbearOpen a3 -ThreadbearTypingOut

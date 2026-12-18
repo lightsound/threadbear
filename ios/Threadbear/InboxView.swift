@@ -16,7 +16,7 @@ struct InboxView: View {
     @State private var renameTarget: PhoneThread?
     @State private var query = ""
     @State private var olderArchived: [PhoneThread] = []
-    /// Settings pushed at launch (`-ThreadbearSettings`, for screenshots).
+    @FocusState private var searchFocused: Bool
     @State private var settingsOpen = false
     /// A thread started from the sheet that's ready before the sheet's gone,
     /// to open once it has.
@@ -32,6 +32,28 @@ struct InboxView: View {
 
     var body: some View {
         NavigationStack(path: $path) {
+            inbox
+                .toolbar(.hidden, for: .navigationBar)
+        }
+        .overlay(alignment: .bottom) { BottomToasts() }
+        // Reserve space for the last row and keep Undo above the bar.
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if path.isEmpty && !settingsOpen && !searchFocused && query.isEmpty {
+                InboxActionBar(
+                    settings: { settingsOpen = true },
+                    tasks: { tasksShown = true },
+                    projects: { projectsShown = true },
+                    newThread: { composing = true }
+                )
+            }
+        }
+        .environment(\.pushThread) { path.append($0) }
+        .environment(\.pageForward, forward.next.map { id in PageForward(threadId: id) { path.append(id) } })
+    }
+
+    private var inbox: some View {
+        VStack(spacing: 0) {
+            InboxSearchField(query: $query, focused: $searchFocused)
             ScrollViewReader { proxy in
                 List {
                     if let problem = model.backendProblem {
@@ -121,13 +143,7 @@ struct InboxView: View {
                 // Folded headings sit one under another, without the gap an
                 // empty section would leave.
                 .listSectionSpacing(0)
-                .navigationTitle("Threadbear")
-                // As it sits anyway with the search field always showing. A large
-                // title also grew out of it on a pull, over the bear peeking up.
-                .navigationBarTitleDisplayMode(.inline)
-                // Always showing, rather than tucked under the title until you
-                // pull down: on the phone it's the quickest way to an old thread.
-                .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always))
+                .scrollDismissesKeyboard(.interactively)
                 // The phone has only the newest 100 archived threads, so Convex
                 // looks through the rest, once typing pauses.
                 .task(id: query) {
@@ -142,38 +158,6 @@ struct InboxView: View {
                 .navigationDestination(for: String.self) { ThreadView(threadId: $0) }
                 .navigationDestination(isPresented: $settingsOpen) {
                     if model.opensRunnerOrderAtLaunch { RunnerOrderView() } else { SettingsView() }
-                }
-                .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Menu {
-                            NavigationLink { SettingsView() } label: { Label("Settings", systemImage: "gear") }
-                            if model.isFake {
-                                Button { model.leaveDemo() } label: {
-                                    Label("Leave the demo", systemImage: "rectangle.portrait.and.arrow.right")
-                                }
-                            }
-                        } label: {
-                            Image(systemName: "line.3.horizontal")
-                        }
-                    }
-                    if model.runners.contains(where: { $0.taskWorkspace == true }) {
-                        ToolbarItem(placement: .topBarTrailing) {
-                            Button { tasksShown = true } label: { Image(systemName: "checklist") }
-                                .accessibilityLabel("Tasks")
-                                .accessibilityHint("Save a task without starting a thread")
-                        }
-                    }
-                    if model.hasProjectTasks {
-                        ToolbarItem(placement: .topBarTrailing) {
-                            Button { projectsShown = true } label: { Image(systemName: "square.stack") }
-                                .accessibilityLabel("Projects")
-                                .accessibilityHint("Each project's State and tasks")
-                        }
-                    }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button { composing = true } label: { Image(systemName: "square.and.pencil") }
-                            .accessibilityLabel("New thread")
-                    }
                 }
                 .onAppear {
                     if model.opensSettingsAtLaunch || model.opensRunnerOrderAtLaunch {
@@ -194,6 +178,8 @@ struct InboxView: View {
                     if projectShown == nil, let i = args.firstIndex(of: "-ThreadbearProject"), i + 1 < args.count {
                         projectShown = ProjectTarget(runnerId: "", projectId: args[i + 1])
                     }
+                    // `-ThreadbearTasks`: start with the Tasks sheet open, for screenshots.
+                    if args.contains("-ThreadbearTasks") { tasksShown = true }
                 }
                 .sheet(isPresented: $composing, onDismiss: {
                     composeText = ""
@@ -294,9 +280,6 @@ struct InboxView: View {
                 }
             }
         }
-        .overlay(alignment: .bottom) { BottomToasts() }
-        .environment(\.pushThread) { path.append($0) }
-        .environment(\.pageForward, forward.next.map { id in PageForward(threadId: id) { path.append(id) } })
     }
 
     /// Pull to refresh: the bear blinks with a light tap as the list's held open,

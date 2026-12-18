@@ -387,13 +387,8 @@ function rebaseQueuedPictures(rec: Record<string, any>, threadId: string, now: s
   return changed;
 }
 
-// On the main Mac, a thread from another runner arrives with at most Ask
-// (Mike, 10 Nov 2026): its mode is that runner's word, an extra Mac may be
-// compromised, and the main Mac's sidebar never showed what mode the
-// thread had there, so a thread that looked careful could arrive running
-// anything. Full and Auto become Ask (Plan first ranks with Ask and
-// stays), and so does the mode Plan first would go back to. Says what it
-// was, for the thread's note, or undefined when nothing changed.
+// Moving a thread never authorizes Full access or Auto on the destination.
+// Keep Plan first, but return to Ask when the user approves the plan.
 const ABOVE_ASK = new Set(['full', 'auto']);
 function capMovedMode(rec: Record<string, any>): { was?: string; changed: boolean } {
   let was: string | undefined;
@@ -486,11 +481,10 @@ function cappedNote(was: string, from: string): string {
 }
 
 // What a moved record may keep here, applied to the record wherever it is
-// (staging, the live folder, or loaded already): dropMovedPowers, and on
-// the main Mac capMovedMode. The note's line about the mode goes in
+// (staging, the live folder, or loaded already). The mode change goes in
 // `notes`; `media` is where the thread's media folder is now and will be.
 // True if it changed.
-function sanitizeMoved(rec: Record<string, any>, atMostAsk: boolean, from: string, notes: string[], media: MovedMedia): boolean {
+function sanitizeMoved(rec: Record<string, any>, from: string, notes: string[], media: MovedMedia): boolean {
   // Lists and objects the runner walks at every start in the shape it
   // expects, press notes well formed and bounded (store.ts normaliseRecord).
   let changed = normaliseRecord(rec);
@@ -501,13 +495,10 @@ function sanitizeMoved(rec: Record<string, any>, atMostAsk: boolean, from: strin
   changed = dropMovedPowers(rec) || changed;
   changed = fitMovedReviews(rec, media) || changed;
   changed = dropMovedReplyImages(rec) || changed;
-  if (atMostAsk) {
-    changed = capMovedCeilings(rec) || changed;
-    const capped = capMovedMode(rec);
-    if (capped.was && !notes.some((n) => n.includes('so it asks before tools run here'))) notes.push(cappedNote(capped.was, from));
-    changed ||= capped.changed;
-  }
-  return changed;
+  changed = capMovedCeilings(rec) || changed;
+  const capped = capMovedMode(rec);
+  if (capped.was && !notes.some((n) => n.includes('so it asks before tools run here'))) notes.push(cappedNote(capped.was, from));
+  return changed || capped.changed;
 }
 
 // Whether the worktree's setup would run something the moved git work
@@ -1243,9 +1234,7 @@ export const movesPart = {
         delete rec.explicitModel;
         delete rec.effort;
       }
-      // Nothing that runs or approves anything comes (dropMovedPowers),
-      // and on the main Mac no more than Ask (capMovedMode).
-      sanitizeMoved(rec, Boolean(this.movedInAtMostAsk?.()), placed.fromName, placed.leftBehind, { threadId: row.threadId, now: path.join(stage, 'thread', 'media'), final: this.store.mediaDir(row.threadId) });
+      sanitizeMoved(rec, placed.fromName, placed.leftBehind, { threadId: row.threadId, now: path.join(stage, 'thread', 'media'), final: this.store.mediaDir(row.threadId) });
       rec.cwd = placed.cwd;
       rec.cwdAt = this.isoNow();
       rec.accountId = account.id;
@@ -1299,7 +1288,6 @@ export const movesPart = {
     if (!fs.existsSync(placedFile)) return { adopted: false };
     const placed = JSON.parse(fs.readFileSync(placedFile, 'utf8')) as Placed;
     const dest = paths.thread(this.cfg.home, row.threadId);
-    const atMostAsk = Boolean(this.movedInAtMostAsk?.());
     // The record as placeMove leaves it is clean already, but one placed by
     // a runner from before (and adopted after it updated) may not be: made
     // clean before it joins the live threads, and again wherever a crash
@@ -1308,7 +1296,7 @@ export const movesPart = {
       try {
         const rec = parseMoveJSON(fs.readFileSync(recFile)) as ThreadRecord;
         const media = { threadId: row.threadId, now: path.join(path.dirname(recFile), 'media'), final: this.store.mediaDir(row.threadId) };
-        let changed = sanitizeMoved(rec, atMostAsk, placed.fromName, placed.leftBehind, media);
+        let changed = sanitizeMoved(rec, placed.fromName, placed.leftBehind, media);
         // Before adopting starts its queue (Codex's review, 17 Nov).
         changed = rebaseQueuedPictures(rec, row.threadId, media.now, media.final) || changed;
         if (changed) fs.writeFileSync(recFile, JSON.stringify(rec, null, 2));
@@ -1350,7 +1338,7 @@ export const movesPart = {
     const st = this.threads.get(row.threadId);
     if (!st) throw new Error("The moved thread didn't load.");
     const final = this.store.mediaDir(row.threadId);
-    if (sanitizeMoved(st.rec as unknown as Record<string, any>, atMostAsk, placed.fromName, placed.leftBehind, { threadId: row.threadId, now: final, final })) this.store.save(st.rec);
+    if (sanitizeMoved(st.rec as unknown as Record<string, any>, placed.fromName, placed.leftBehind, { threadId: row.threadId, now: final, final })) this.store.save(st.rec);
     // Again in memory, for one loaded before this (a crash left it live),
     // for what's still queued.
     if (rebaseQueuedPictures(st.rec as unknown as Record<string, any>, row.threadId, final, final)) this.store.save(st.rec);

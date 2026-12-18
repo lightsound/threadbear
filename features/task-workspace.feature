@@ -26,6 +26,9 @@ Feature: Tasks across projects
     And the activity bar's "Tasks" button is lit
     And the task "Compare SQLite and plain files" appears before "Relay keys" in Tasks
     And the task "Relay keys" appears before "Pick a sidebar layout for tasks" in Tasks
+    And the thread has 1 task control named "Low priority"
+    And the thread has 1 task control named "Medium priority"
+    And the thread has 2 task controls named "High priority"
     And the thread has 0 task controls named "Open task Ship the release notes"
     And the thread has 0 task controls named "Open task Retry with backoff"
     When I press the control "Show Needs you in Tasks"
@@ -110,6 +113,8 @@ Feature: Tasks across projects
     And I press the control "Add tags"
     And I press Return
     Then the task "Decide on an offline format" is todo with 0 linked threads
+    And the thread has 1 task control named "Tags: Offline, Design"
+    And the thread has 1 task control named "Projects: Threadbear + Photo sync"
     When I press the control "Show Threadbear in Tasks"
     Then the thread has 1 task control named "Open task Decide on an offline format"
     When I press the control "Show Photo sync in Tasks"
@@ -188,6 +193,21 @@ Feature: Tasks across projects
     And the thread has 0 task controls named "Open task Retry with backoff"
 
   @projects.tasks @task-workspace
+  Scenario: New task shows shortcuts even after Tab and keeps Save centred
+    When I click "Tasks" in the activity bar
+    And I press the control "New task from anywhere"
+    Then New task has even gaps around Save and no shortcut badges
+    When I hold ⌘
+    Then New task has even gaps around Save and all five shortcut badges
+    When I let go of ⌘
+    Then New task has even gaps around Save and no shortcut badges
+    When I press Tab
+    And I hold ⌘
+    Then New task has even gaps around Save and all five shortcut badges
+    When I let go of ⌘
+    Then New task has even gaps around Save and no shortcut badges
+
+  @projects.tasks @task-workspace
   Scenario: Return on an empty title keeps New task open for typing
     When I click "Tasks" in the activity bar
     And I press the control "New task from anywhere"
@@ -201,6 +221,15 @@ Feature: Tasks across projects
     And the thread has 0 task controls named "Choose projects for this task"
 
   @projects.tasks @task-workspace
+  Scenario: A long dictated task saves at once and gets a short title
+    When I click "Tasks" in the activity bar
+    And I press the control "New task from anywhere"
+    And I type "I need to book the van for the market stall so we can carry the tables on Saturday." where the cursor is
+    And I press Return
+    Then the thread has 0 task controls named "Choose projects for this task"
+    And the task "Book the van for the market stall" was saved to be titled in the background, with "I need to book the van for the market stall so we can carry the tables on Saturday." as its details
+
+  @projects.tasks @task-workspace
   Scenario: New task takes a priority and suggests a project from the title's words
     When I click "Tasks" in the activity bar
     And I press the control "New task from anywhere"
@@ -210,3 +239,19 @@ Feature: Tasks across projects
     And I press the control "Set priority to Urgent"
     And I press Return
     Then the task "Resume uploads on flaky wifi" was saved as urgent priority in project "p_3b1d9e20"
+    And the thread has 1 task control named "Urgent priority"
+
+  @projects.tasks @task-workspace
+  Scenario: A task's right-click menu has every field, and Delete removes it for good after asking
+    When I click "Tasks" in the activity bar
+    And I right-click the task "Relay keys" in Tasks
+    Then the row's menu offers "Open | Draft a thread for it | Mark done | Status | Priority | List | Projects | Owner | Type | Copy title | Copy #5 | Delete…"
+    When I right-click the task "Relay keys" in Tasks and choose "Mark done"
+    Then the task "Relay keys" is done with 0 linked threads
+    When I press the control "Put the task back as it was"
+    Then the task "Relay keys" is waiting with 0 linked threads
+    When I right-click the task "Relay keys" in Tasks and choose "Delete…"
+    Then a dialog offers "Delete | Cancel"
+    When I press "Delete" in the dialog
+    Then the runner has no task "Relay keys"
+    And the thread has 0 task controls named "Open task Relay keys"

@@ -54,7 +54,7 @@ It was all this one file once. Work made on that comes across by itself in `tb l
 | [boxes.md](protocol/boxes.md) | Box keys, Box mode, Sandboxed threads (taken out) |
 | [tools.md](protocol/tools.md) | Tools for agents, Agent plugins |
 | [outside.md](protocol/outside.md) | Outside content, Switching the hold off, A linked runner.json, and what the watcher runs, What the watcher runs, pinned, The hold's states |
-| [task-workspace.md](protocol/task-workspace.md) | Ready tasks (taskReady experiment, desktop), Who adds what, Offers on the done card, Closing with the thread, Task management by agents, Follow-up suggestions |
+| [task-workspace.md](protocol/task-workspace.md) | Ready tasks (taskReady experiment, desktop), Who adds what, Closing an agent's subtask, Offers on the done card, Closing with the thread, On the phone and the website, Task management by agents, Follow-up suggestions |
 | [trust-shared.md](protocol/trust-shared.md) | What a trusted patch shares |
 <!-- /sections -->
 

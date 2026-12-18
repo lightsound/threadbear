@@ -1192,6 +1192,9 @@ same checks as waiting for a thread. The first match stops the remaining checks.
   `runner.json` sets the order).
   For the Highlights brief, the librarian receives your saved standing
   instructions to determine the language.
+  A task you type or dictate in New task that's longer than a short line
+  sends its text once, right after saving, for a short title
+  (`runner/src/task-titles.ts`).
   It also asks for a few search words for each thread, and threads from
   before that get them in batches of 15 (title, first message and last
   reply), every 2 minutes until each has some, once.
@@ -1204,6 +1207,10 @@ same checks as waiting for a thread. The first match stops the remaining checks.
   project's open tasks and questions that nobody has changed in a week or
   that are 12 hours overdue, with its brief, notes and latest threads' last
   replies, the same way, and closes the ones the answer says are settled.
+  With `taskWorkspace` on, subtasks agents added go instead, whenever all
+  their linked threads have finished, to Opus with their parent, comments,
+  project state and those threads' last replies; one the answer shows done
+  is closed with the proof as a comment.
   Each librarian look also
   checks status-stratified recent sibling threads on Haiku (with an Opus
   second opinion on any proposed relay) to steer running threads, settle
@@ -1521,7 +1528,10 @@ If you add a service in Settings > Connectors, the runner starts its own
 MCP server on 127.0.0.1 port 8796. It connects to the services you select
 and opens sign-in in your browser. Its choices, keys, sign-ins and SQLite
 call history live under `secrets/shared-connectors` in the runner data
-folder. The log includes arguments, which can include message text, for
+folder. Setting Slack up with an agent writes the Client ID and Client
+Secret you give it to `secrets/clients/slack.json` there (owner-only), read
+from the secret cards' answer files, which it then deletes; it sends them
+only to Slack, when you sign in and when the sign-in renews. The log includes arguments, which can include message text, for
 up to 90 days before pruning. For a connected Gmail account available to Codex, Threadbear
 checks the Codex Gmail profile and compares label names and IDs when a
 Codex session starts. [Sharing across runners](shared-connectors.md)
@@ -1562,6 +1572,9 @@ the same gateway in new sessions. It leaves CLI settings alone.
 | A Connectors gateway | whoever runs it | Only if one is set in `runner.json` or `~/.claude.json`. Its `/health` every few minutes, and once more at the end of a turn where a call to one of its services failed, to see if it needs signing in |
 | Agent Archive's repo, its server, and the machines you list for it, over ssh | yours | Only with the archive experiment on: every ten minutes a GET of `/api/health` on the archive server the sync is set up with, with nothing sent but the request. With `archive.repo` set: `git ls-remote` and `git fetch` of that repo every ten minutes, `npm ci` from the npm registry when its main moves, and the built sync copied over ssh to each machine in `archive.pushTo`. The runner sends nothing to the archive itself: Agent Archive's own sync does, to the archive it was set up with, and the archive's own command sends your thread search's words when you search. |
 | Sentry | Mike's | Nothing from your copy. Only a copy whose `origin` is Mike's own repo reports errors (`runner/src/sentry.ts`). The installed GPUI app of Mike's repo, on the real data folder, sends its panics, crashes and freezes of 15 seconds or more, each as one POST to Sentry's endpoint with the function names and nothing typed or opened (`desktop/core/src/crash_report.rs`, `desktop/gpui/src/crash_reporting.rs`); it uploads no symbols. The App Store iPhone app sends anonymous crash reports. |
+
+When you choose Decide later in a tabbed review, the runner copies the
+remaining options and their media into a new review in the same thread.
 
 On macOS 14+, the review pane renders the selected option's stacked shots inside
 a sealed `WKWebView` (`desktop/gpui/native/canvas_webkit.m`,
@@ -1754,22 +1767,21 @@ Claude, Codex and OpenCode logins when opened, at most once a minute per login.
 A Claude or Codex version change triggers a fresh read for that provider.
 The 10-second login scan also checks if the Claude executable changed on disk.
 OpenCode checks effort levels in the same temporary session after listing models.
-Codex compatibility checks run with an isolated home and minimal environment. Ask/Auto Claude
-shells on macOS and Linux require an OS sandbox that cannot read or write the runner
-secrets directory. If it can't run (a Linux machine without working bubblewrap and
-socat), sessions still start but restricted shell calls are refused with the reason;
-Full access remains available. The same sandbox keeps them from writing the
-rest of the data folder, where a link straight in the data folder leads, and
-the email watcher's scripts. A `runner.json` that's a link is replaced by a plain
-copy of the file it points at the first time the runner reads it, so settings
-are only ever read from the data folder.
-On Windows, Claude's sandbox isn't available yet, so
-Ask/Auto shells there keep only the command-text secrets guard (Mike's choice,
-1 Dec 2026) until it is.
+Codex compatibility checks run with an isolated home and minimal environment. The runner
+sends Claude no sandbox settings (since 17 Dec 2026), so Ask, Auto and Plan
+Claude shells run as your user unless you turn on Claude Code's own sandbox in
+your Claude settings. Every Claude session is given auto mode rules as flag
+settings, naming the runner's secrets directory, the rest of the data folder,
+where a link straight in the data folder leads, the email watcher's scripts
+and `.threadbear` folders as off limits; below Full access the runner also
+refuses a command or file tool naming the secrets, `ask_secret` answers
+included, so a thread's commands read an answer only on Full access. A `runner.json` that's a link is replaced
+by a plain copy of the file it points at the first time the runner reads it,
+so settings are only ever read from the data folder.
 
 `secrets/process-registry-key` is a random key generated locally, separate from the
 runner bearer. It signs fresh-nonce process-registry replies during local handovers.
-Ask/Auto shells also cannot write the managed CLI cache under `tools/`.
+Ask/Auto file tools also cannot write the managed CLI cache under `tools/`.
 
 Cached Codex installs keep the pinned archives they were extracted from, in
 `tools/codex/<version>/archives/`. The runner verifies the saved signed bundles

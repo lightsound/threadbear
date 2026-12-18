@@ -954,6 +954,7 @@ impl ThreadPane {
         };
         let text = self
             .linked_text(&doc, &row.id, cx)
+            .when(local, |text| text.plugin(markdown::pictures::Pictures))
             .plugin(crate::task_pills::Pills {
                 row: row.id.clone(),
                 tasks,
@@ -1198,6 +1199,13 @@ impl ThreadPane {
                 }
             }
         }
+        // The thread's tasks, for a `#N` in a done card's row, read here as
+        // the card can't read this pane while it's being drawn.
+        let tasks = if asks.is_done() {
+            self.task_pills(usize::MAX, cx)
+        } else {
+            Default::default()
+        };
         let body = self.composer.update(cx, |composer, cx| {
             composer.render_transcript_open_card(
                 asks,
@@ -1206,6 +1214,7 @@ impl ThreadPane {
                 hides_done_archive,
                 is_archived,
                 link_cards,
+                tasks,
                 window,
                 cx,
             )

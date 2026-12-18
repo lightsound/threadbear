@@ -306,7 +306,9 @@ steps, the card shows them under "Or pick one" with radio buttons (and
 a Recommended badge if the agent recommends one) so clicking one picks
 just that direction. Not sure what one means? Click the ? at its right
 to ask; it toggles the same way, so you can ask about several, tick
-others, and send them all together.
+others, and send them all together. A PR, thread or task a follow-up
+names is a chip in its words, as in your own messages: click the chip to
+open it (a PR opens beside the thread), and the row stays as it was.
 
 Before you archive, the Done card says what's still open, so you don't
 have to ask the agent first. Threadbear checks it itself: commits on the
@@ -314,7 +316,7 @@ thread's worktree branch that aren't on main, files in its worktree that
 aren't committed (or, for a thread with no worktree of its own, files it
 changed that aren't committed and commits it made that aren't pushed),
 work it pushed that isn't on main yet (naming the PR when one is open on
-GitHub), threads it started that are still working or waiting for you,
+GitHub, as a chip that opens it), threads it started that are still working or waiting for you,
 and a background job it's still running (archiving would stop it). The
 agent adds the things only it knows, like a reply it's waiting on from
 someone. They're listed under "Still open": a thread opens from its line,
@@ -424,6 +426,14 @@ you wrote or pasted. Another chip names the option you're looking at, the
 picture, and how far into a clip: your next message tells the agent, so it knows
 which one you mean, and × leaves it out. A message sent with nothing ticked is
 an ordinary message, as before.
+
+With **Tabbed comparisons** on, an agent can ask several visual questions
+in one review. On desktop, switch tabs to compare options for each question.
+A new pick replaces the old one on that tab. Send once from the message box.
+For a local review, **None of these** turns down the choices on that tab.
+**Decide later** keeps it in a new review while you send the other answers.
+A message with no picks leaves these questions open. The phone and website
+show each question in the option names. Pick one per question to send there.
 
 Short tables in replies stay aligned with the prose and as wide as their words
 need. Wide tables, wide Mermaid diagrams, and wide or expanded HTML pages grow
@@ -544,6 +554,15 @@ away. If the file changes on disk while you have unsaved edits (an agent
 rewrote it), nothing is written over: a bar asks whether to take the
 file's version or keep yours.
 
+A `.patch` or `.diff` file opens in Unified. Each file shows how many
+lines were added and removed. Click its name to fold it or open it again.
+The two columns of numbers refer to the old and new files. ⌘F searches
+the changes and their surrounding lines, even in folded files. Pick Raw
+in the tab bar to see the patch itself or edit a local copy. Editing
+the patch doesn't apply it. A link to a specific patch line opens in Raw.
+Large patches (400,000 bytes or more, or over 20,000 lines) and patches
+Threadbear can't read as changes open as text.
+
 A Markdown file opens drawn, as a page to read: headings, lists, tables,
 code and pictures, with the lines kept to a comfortable width. In place
 of the pencil, a menu in its bar switches between Preview (drawn) and
@@ -635,9 +654,12 @@ To paste a picture instead, right-click it in the transcript and choose
 Copy image, or in the side pane and choose Copy Image. Reveal in Finder is
 in the panel's bar.
 
-On the desktop, click a picture in a reply to see it over the window, with
-arrows (or the left and right keys) through that message's other pictures
-and Escape to close. There, and for a picture showing in the side pane, pinch
+On the desktop, a picture on its own between paragraphs in a reply has
+a thin frame that lights up under the pointer. Click it to see it over the
+window and press Escape to close. When you open a picture from a grid,
+use the arrows or the left and right keys to see the others in the grid.
+
+In the viewer or the side pane, pinch
 or ⌘-scroll to zoom in on the point under your fingers, up to eight times
 the fitted size (or the picture's actual size, if that's bigger). Once it's
 zoomed in, drag or scroll with two fingers to move around it. Double-click
@@ -703,8 +725,9 @@ shown on the composer (the box you type in) and changed by clicking it.
   Allow lets through the ticked ones and refuses the rest, and Deny all
   refuses them all. The iPhone shows the first and asks about the rest one
   at a time.
-- **Auto**: on Claude threads, a separate safety check approves or blocks
-  each action, and a card shows only when it can't decide. The card says
+- **Auto**: on Claude threads this is Claude Code's own auto mode: its
+  safety check approves or blocks each action, and a card shows only when it
+  can't decide. The card says
   why it couldn't, in the check's own words, and an action it stops
   outright leaves a note in the thread saying why. It's for work on
   text you didn't write, like an error report or a web page. It catches a lot
@@ -752,22 +775,27 @@ it's a command built from something only known as it runs, like
 URLs, patterns and prompt text in a patch don't count, only what it runs. Even
 once you allow it, a patch from a repo you haven't trusted waits for you in Patches.
 
-On macOS and Linux, shell commands in Ask before edits, Auto and Plan first run
-inside Claude Code's OS sandbox so they can't reach Threadbear's secrets, its
-self-updating checkout or its protected `.threadbear` patch folders (everywhere
-on macOS; the thread's folder, its parents and home on Linux). Claude's sandbox
-also blocks reading `~/.ssh` and other credential stores by default and keeps
-`.git/config` read-only (so `git push -u` fails even when
-`git push origin HEAD` works). To let restricted threads use SSH keys, add
-`"sandbox": { "filesystem": { "allowRead": ["~/.ssh"] } }` to your Claude
-`settings.json` (`~/.claude/settings.json`, or that login's own config folder if
-it isn't linked); setting `"sandbox": { "credentials": { "preset": "none" } }`
-turns off Claude's default read blocks for every credential store (SSH, AWS,
-gcloud, GnuPG and so on), while keeping Threadbear's own secrets locked.
-`sandbox.excludedCommands` isn't allowed below Full access. Separate from the
-sandbox, Auto mode also guards extra folders outside the thread's folder: add
-them to `permissions.additionalDirectories` in Claude's settings, or switch the
-thread to Full access.
+Threadbear doesn't sandbox the shell commands of a thread in Ask before
+edits, Auto or Plan first: they run as your Mac user account, as they do in
+Full access. In Auto, Claude's safety check is told that Threadbear's keys and
+the files it runs or trusts by itself (its settings, releases, records and
+`.threadbear` patch folders) are off limits, so it blocks the agent's own
+attempts to read or change them, while running `tb` and reading Threadbear's
+logs and threads stay allowed. An `ask_secret` answer is kept with
+Threadbear's keys, so below Full access the agent's commands are refused it,
+as they were before; on Full access they read it.
+Claude's check sees each action that your saved rules don't already allow,
+so a command an Always allow rule covers runs without it.
+Threadbear itself also refuses a command or file tool that names its secrets,
+and an edit to its files or patch folders. None of this stops a program or
+script the agent runs from reaching them, just as it could reach your SSH
+keys: Auto is a check on what the agent does, not isolation. To sandbox shell
+commands, turn on Claude Code's own sandbox in your Claude `settings.json`
+(`~/.claude/settings.json`, or that login's own config folder if it isn't
+linked); Threadbear leaves it as you set it. For work you don't trust at all,
+use a separate machine or a cloud runner. Auto mode also guards extra folders
+outside the thread's folder: add them to `permissions.additionalDirectories`
+in Claude's settings, or switch the thread to Full access.
 
 The mode belongs to one thread. On the Mac a new thread starts on the
 mode you last picked for one, as it does the model (Plan first aside, which
@@ -963,7 +991,8 @@ title like `#upload`, then press Tab or click a result. An exact number
 comes first. Check the project beside the status if two tasks have the same
 number. The pill keeps the ID of the task you chose. Return on a number
 without an arrow selection sends the words as typed. `PR #27` and
-`issue #27` stay plain text.
+`issue #27` stay plain text. On desktop, a blue ring turns beside the task
+number while the task is in progress.
 
 When an agent's reply links another of your threads (one it started, say, or
 one it's waiting on), a small copy of that thread's tile sits just before the
@@ -1594,7 +1623,14 @@ the top, not into a second row.
 With the Tasks experiment on, choose **Tasks** on the left to see work
 across projects in one list, the task added last at the top. Filter by
 project, tag or **No project** on the left; the numbers beside the bear
-count what that filter shows. On desktop, the icons beside the add box
+count what that filter shows. In the desktop list, one, two or three bars
+beside the status circle mean low, medium or high priority. A red **!**
+means urgent. A blank space means no priority. Tags, the project and any
+due date sit to the right of the title or below it in a narrow pane.
+Hover over the tags or project to see the full list. Open a task to read
+its description.
+
+On desktop, the icons beside the add box
 change the list, and the app remembers what you pick: sort by newest or
 oldest added, recently changed, priority or due date; group by status,
 project or priority; and choose what shows. Done and dropped tasks stay
@@ -1608,15 +1644,25 @@ weeks sinks into one dim line at the bottom of its parent, **N quiet for
 over two weeks**. Click it to see them. Nothing asks you about those. The last icon swaps the list for a board of status
 columns. Use the filter and sort buttons next to **Projects** to narrow
 the projects or order them by name, recent task activity or number of open
-tasks.
-Press Shift-Command-N on Mac to capture a task from anywhere. Save puts
-it in **Backlog**. Under the title and description, chips set the priority,
+tasks. On desktop, right-click a task to open it, draft a thread for it,
+mark it done, change its status, priority, list, projects, owner or type,
+copy its title or number, or delete it. Delete asks first, then removes the
+task for good with its subtasks, comments and history, on every device; it
+can't be undone. To put a task aside instead, drop it with the row's × or
+Status › Dropped: it stays under done and dropped tasks, with Undo.
+Press Shift-Command-N on Mac to capture a task from anywhere. It's one
+box: type a short title, or say the whole thing however it comes out.
+Return saves it to **Backlog** and closes straight away (Shift-Return adds
+a line). Anything longer than a short line keeps all your words as the
+task's description and starts with a rough title from its first words; a
+small model writes a short title in the background a few seconds later,
+unless you've renamed it by then. Under the box, chips set the priority,
 projects, tags, due date and kind. Click one, or press Shift-Command with
 P (priority), O (project), L (tags), D (due) or K (kind), then type to
 search. In the priority menu, 0 to 4 pick no priority, urgent, high,
 medium or low. The project starts filled in when Threadbear can tell: the
 open thread's project, the project the Tasks list is filtered to, or one
-whose name and tasks share a word with the title. A suggested project is
+whose name and tasks share a word with what you typed. A suggested project is
 violet with a sparkle until you change or clear it. Command-Return saves
 from anywhere in the box. A task can also have subtasks. Starting work opens a draft you can edit.
 Only sending the draft starts a thread.
@@ -1643,14 +1689,29 @@ sending a reply. Under a task you already have, agents add milestones and
 research as subtasks, each with a line on why. When an agent
 finishes a task you added, or any top-level task, it doesn't close it: the
 Done card lists it under **Tasks** as **Close #N**, already ticked, and it
-closes when you archive the thread. Untick it to keep it open. They can't add a task that
+closes when you archive the thread. Untick it to keep it open. The iPhone
+app and the website show the same **Tasks** strip on a Done card and their
+ticks do the same, so you can add an offer or untick a close on your phone
+before you archive there. They can't add a task that
 is already finished, and routine steps and questions for you stay in the
-thread. The librarian no longer adds questions to a project, and never
-closes a task you added yourself. The librarian can link a thread when
+thread. An agent can't add a question as a task either: an open question
+it wants to keep goes in as a comment on the task it is about or a note on
+the project, and one that needs work to answer is a subtask for that work.
+The librarian no longer adds questions to a project, and never
+closes a task you added yourself or any task at the top of the list. The librarian can link a thread when
 it recognises an open task in its project. If the match is wrong,
 unlink that thread in the task details to prevent automatic relinking.
 The librarian leaves unstarted work in **Backlog** and **Up next** alone
 during cleanup, however long ago you saved it.
+
+Once a day the librarian closes subtasks an agent added when the work is
+shown finished: every thread linked to it has finished (archived, or idle
+with nothing asked of you), and one of their reports, a comment on the
+task, or the project's state says that very work is done. It leaves a
+comment on the task saying what showed it, and nothing else: no thread,
+no inbox item, no question. A subtask with no linked thread, or one whose
+thread is still going, stays open, and when in doubt it stays open. One
+nobody touches for over two weeks folds into the quiet line instead.
 
 With **Ready tasks** on, the desktop librarian checks new messages from
 you and completed replies for conditions in to-do titles. Try “Read the
@@ -1665,9 +1726,11 @@ This is a best-effort match on words in Threadbear. It can miss a paraphrase.
 The app doesn't know where you are or watch your other apps for these tasks.
 Short-lived suggestions disappear after 30 minutes and others after a week.
 
-With a connected runner, open the checklist in the iPhone Inbox or **Tasks**
-on the signed-in website. With an internet connection you can save a task
-or comment there even while the Mac sleeps.
+With a connected runner, tap **Tasks** at the bottom of the iPhone Inbox
+or choose **Tasks** on the signed-in website. With an internet connection you can save a task
+or comment there even while the Mac sleeps. Both show the same list as the
+Mac, newest added first, with the same sort, group and show choices (the
+iPhone keeps them in one menu at the top left). Each remembers its own.
 
 ## Projects
 <!-- slug: projects -->
@@ -2064,10 +2127,11 @@ session there. If anything goes wrong before it lands, it stays where it
 was: the bar at the top of the window says where it was going and why, and
 the row says "Couldn't move" for a minute. Its schedules come
 too, but not a schedule's shell check or the thread's "Always allow"
-answers: set those again on the new machine. A thread moved to your main
-Mac arrives asking before tools run, even if it had Full access or Auto
-there. Agents can do the same with `move_thread` and a `runner`, and
-`tb move <thread> --to <machine>` (`--preview` to see where it would go).
+answers: set those again on the new machine. When you move a thread between
+computers, Full access and Auto change to **Ask before edits**. Plan first
+stays on until you approve the plan, then switches to Ask before edits.
+You can change access again on the new computer. Agents can move threads
+with `move_thread` and a `runner`, or with `tb move <thread> --to <machine>` (`--preview` to see where it would go).
 Moves are started from your first Mac and need Threadbear's backend.
 
 ## Accounts, pools and Usage
@@ -2161,9 +2225,12 @@ tooltip names the login; a signed-out login shows "Signed out" there.
 Either way the row has Sign in…, so a scheduled job on that login doesn't
 fail overnight. Once it's signed back in, confetti pops from its row
 (or from the thread's sign-in line) if you're looking at it. Threadbear learns this from each login's own
-`claude auth status`. For a thread on
-another Mac the line says which Mac to sign in on, as Terminal here would
-only sign in this Mac.
+`claude auth status`.
+
+If a thread's login is missing, Threadbear names the runner that needs it.
+For example, if your thread runs on Cloud, sign in to Codex on Cloud
+and send your message again. Signing in on your Mac only changes the
+logins available on your Mac.
 
 To stop signing in every month, a Claude login's row in Usage has
 Year-long token…. It opens Terminal on `claude setup-token` for that login:
@@ -2926,6 +2993,16 @@ A send held by the built-in service asks for your approval in the thread.
 The host can limit which accounts each provider can use. Threadbear applies
 those limits automatically when you switch providers.
 
+Slack only lets agents in through an app your own workspace makes, so its
+row says **Needs your own Slack app** and has **Set up with an agent**
+instead of Add. That starts a thread that opens Slack's page for making the
+app with everything filled in. You pick your workspace, click Create and
+Install and Allow, then paste the app's Client ID and Client Secret into the
+cards the thread shows (the agent never sees the secret). Then click
+**Connect** beside Slack and Allow once more on Slack's sign-in page. Agents can then read and search your public channels and save drafts
+for you to send. Sending or scheduling a message asks you first. If your
+workspace only lets admins add apps, Slack says so, and you'll need an admin.
+
 Sharing is optional. Google needs a Google Cloud client, and sharing with
 another runner needs a host that runner can reach. See
 [Shared connections](https://github.com/mikecann/threadbear/blob/main/docs/shared-connectors.md) for setup. An existing
@@ -3022,9 +3099,9 @@ What a doorbell does depends on your mail: for IMAP (iCloud, Fastmail, a work se
 
 ### Who can change the watcher's scripts
 
-The runner runs your mail commands by itself, so a thread that isn't on Full access can't change the scripts they name, or anything else in a script's folder: its edits are refused or ask you, and its shell commands can't write there. Keep the scripts in a folder of their own (the recipe does) and name each by its full path in the command. If a script sits in a folder other work shares (your home folder, the top of a git checkout, a `bin` folder, or the folder the watcher's threads start in), only the script file itself is protected, and if Threadbear can't tell which script a command runs, nothing is (it follows a `cd` first, a program found on your PATH and a `sh -c '...'` string). The runner's log says which when it starts. What a script loads from somewhere else, like installed packages, isn't covered. The files of standing decisions (`mailWatch.decisions`) are kept the same way, each file alone. To change a script or a decision, do it yourself or from a thread on Full access.
+The runner runs your mail commands by itself, so a thread that isn't on Full access can't change the scripts they name, or anything else in a script's folder, with its edit tools: its edits are refused or ask you, and in Auto Claude's safety check is told not to change them. Its shell commands aren't confined, though, on any platform, so a script or program one runs can still write there: the fingerprint below is what catches that. Keep the scripts in a folder of their own (the recipe does) and name each by its full path in the command. If a script sits in a folder other work shares (your home folder, the top of a git checkout, a `bin` folder, or the folder the watcher's threads start in), only the script file itself is protected, and if Threadbear can't tell which script a command runs, nothing is (it follows a `cd` first, a program found on your PATH and a `sh -c '...'` string). The runner's log says which when it starts. What a script loads from somewhere else, like installed packages, isn't covered. The files of standing decisions (`mailWatch.decisions`) are kept the same way, each file alone. To change a script or a decision, do it yourself or from a thread on Full access.
 
-The runner also keeps a fingerprint of the scripts and the decisions, and takes a change only when it was made while no thread below Full access was running, during a Full access thread's step that names the file, or by the runner itself (the memory vault writing your rules). A change made while only threads below Full access were running is held: the watcher stops running its commands (its status says which file) and reads the decisions as they were. If that was your own change, have a Full access thread touch the file (`touch <file>`) and it's taken. On Windows, shell commands aren't held back this way yet.
+The runner also keeps a fingerprint of the scripts and the decisions, and takes a change only when it was made while no thread below Full access was running, during a Full access thread's step that names the file, or by the runner itself (the memory vault writing your rules). A change made while only threads below Full access were running is held: the watcher stops running its commands (its status says which file) and reads the decisions as they were. If that was your own change, have a Full access thread touch the file (`touch <file>`) and it's taken. This goes by the time the system says the file changed, which a program can set on Windows, so there a shell command below Full access can get a change past it. A change made later by a program such a thread left running, once no thread below Full access is running, is taken too.
 
 ## The prompts macOS shows you
 <!-- slug: macos-prompts -->
@@ -3069,9 +3146,14 @@ The runner also keeps a fingerprint of the scripts and the decisions, and takes 
 
 The Threadbear iPhone app is for when you're away from the Mac: ask a
 thread a question, steer it, answer the ones that need you, start new
-ones, and see how they're all getting on. Its inbox sorts threads the
-way the Mac's does, into Starred, Inbox, Running, Hibernating and
-Archived. A thread that finished saying it needs nothing from you is done
+ones, and see how they're all getting on.
+
+The bar at the bottom of the iPhone Inbox opens **Settings**, **Tasks**
+(when enabled), **Projects** and **New thread**. It hides while you search.
+In the sample app, **Settings** is where you can **Leave the demo**.
+
+The Inbox sorts threads the way the Mac's does, into Starred, Inbox,
+Running, Hibernating and Archived. A thread that finished saying it needs nothing from you is done
 there too: it doesn't rise to the top or count towards what needs you,
 though it shows as unread until you open it. To star a thread, swipe its row to the right, or use the menu when
 you press and hold it or the ... menu inside it. All but Starred and Inbox start folded, showing how many they hold; tap a
@@ -3406,11 +3488,16 @@ Trust button. Open its files to read them first. To stop trusting a repo
 later, run `tb untrust-patches <thread id> <patch file>`.
 
 A thread in Ask before edits, Auto or Plan, or Codex or another agent
-below Full access, can't write a `.threadbear` folder at all, so nothing
-it writes runs as you through a patch. If one could have changed it
-anyway (on Windows, or Linux outside your project folder), the repo's
-patches in that folder wait for you again, saying "Changed while a thread
-without Full access could have written it".
+below Full access, can't write a `.threadbear` folder with its edit
+tools, and in Auto Claude's safety check is told not to write one. Its
+shell commands aren't confined, though. Where one could have changed a
+patch folder (on Linux and Windows while a Claude thread is below Full,
+and anywhere while a Codex turn has extra access or another agent runs a
+command you allowed), the repo's patches in that folder wait for you
+again, saying "Changed while a thread without Full access could have
+written it". On a Mac, a Claude thread's shell command below Full can
+change a patch folder without that being noticed, so for work you don't
+trust, use a separate machine or a cloud runner.
 
 A patch may import only files inside its own `.threadbear` folder and
 Node's built-ins (`node:fs`), as anything else is a file any agent may

@@ -84,10 +84,40 @@ a reason when:
 - an agent adds a subtask without details. Details say in a line why the
   subtask matters to its parent.
 - an agent edits a subtask to have no parent.
+- an agent adds a question, or turns a task into one. Tasks aren't
+  questions: one for the user to answer now goes on the thread's card, one
+  that needs work to answer is a subtask for that work with the question
+  in its details, and any other is kept as a comment on the task it is
+  about or a note on the project. A question from before the experiment
+  can still be answered and closed.
 
 The librarian adds no questions with the experiment on, though it still
 closes open ones that a thread settles, and its stale cleanup skips any
-task the user added themselves. An agent's own check-back is a schedule.
+task the user added themselves and every top-level task, whoever added
+it: those close only by the user or with their thread. An agent's own check-back is a schedule.
+
+## Closing an agent's subtask
+
+With the experiment on, the librarian's daily task pass treats a subtask
+an agent added (`by: 'agent'`, a `parentId`, type task, open, with no open
+subtasks of its own) apart from stale cleanup (`runner/src/task-proof.ts`).
+It doesn't wait for the task to go stale. It is shown to a model only when
+it has linked threads and every one has finished: archived, or idle with
+its latest Done card needing nothing, no asks held behind jobs, no pending
+approval and no snooze or wait. A linked thread that is private, outside
+or gone keeps it out. The model gets the subtask, its parent, its recent
+comments, its project's state (unless the project has a private folder)
+and each thread's last report, and closes one only when that text says
+the very work is done, naming the thread (or `comment`, `project`) that
+shows it. A verdict naming a thread the subtask isn't linked to is
+ignored. A closed one is set `done` by the librarian with the proof as its
+comment ("Finished (thread 52886c4b): landed in ..."), and a line in the
+librarian's log. Nothing else: no thread, inbox item or question. One kept
+open isn't shown again until the task or one of its threads changes (a new
+turn, an archive), or a week passes. With the experiment off, subtasks go
+through stale cleanup as before. Agent subtasks no longer go through stale
+cleanup with the experiment on: one with no proof sinks into the Tasks
+page's quiet line after two weeks instead.
 
 ## Offers on the done card
 
@@ -139,6 +169,38 @@ While a ticked task waits on a finished thread, Quiet inbox keeps the
 thread in the inbox by rule ("A task of his closes when he archives
 this."), a helper thread doesn't archive itself, and a scheduled run
 leaves the thread out of the archive.
+
+## On the phone and the website
+
+From backend API 145 the runner puts the same strip on the thread's
+Convex row, as `doneTasks: { closes: [{ taskId, number, title, on }],
+offers: [{ text, number? }] }`, with the experiment on and only while the
+thread is idle, needs nothing and isn't archived (the loose ends' test).
+`closes` are the tasks waiting on this thread, ticked or not. `offers` are
+the card's `next` rows that are offers, in their words as they went up
+(scrubbed like `next`), each with the number it was added as once it has
+been; none on a pick-one card. A row without the field (Tasks off, an
+older runner) means every row is a follow-up, as before. The hints
+themselves still never reach the tasks table.
+
+The phone and the website draw the strip as the Mac does, with its words,
+between the loose ends and the follow-ups. A tick is `phone:update` with
+`{ trackOffer: text }` or `{ taskClosing: { taskId, on } }`, queued as an
+`update` command like an archive, so one sent before an archive is applied
+first; the apps keep Archive off while a tick is on its way, so it is. The runner adds an offer only if the card standing now still has
+it (the scrubbed words map back to the real row), saving it as the Mac's
+tick does: Backlog, the thread's live projects, the first 80 characters
+the title and the whole text in details, and the same task on a second
+tick. An untick names the thread, which must be the one the task waits
+on. Either way the runner writes the row again before it says done; the
+apps show the tick at once and put it back with the reason if refused.
+Any change to the tasks marks the threads whose strip it can change, so a
+tick on the Mac shows on the phone, and the other way round; switching
+Tasks on or off marks every open done card. A row too big for the
+mirror loses its strip before its loose ends and follow-ups (offers then
+show as follow-ups). The Android
+app and another Mac's relay of this runner's threads don't draw it yet:
+there an offer is still a follow-up.
 
 ## Task management by agents
 

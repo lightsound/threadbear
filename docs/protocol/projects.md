@@ -388,8 +388,23 @@ doesn't repeat a review within 7 days unless the task changes.
 | Method | Params | Reply |
 | --- | --- | --- |
 | `tasks.list` | `{ projectId? }` | `{ tasks: ProjectTask[], on: boolean }` |
-| `tasks.create` | `{ projectId, title, type?, state?, owner?, parentId?, details?, options?, due?, list?, priority?, kind?, links?, threadId? }` | `{ task }` |
+| `tasks.create` | `{ projectId, title, type?, state?, owner?, parentId?, details?, options?, due?, list?, priority?, kind?, links?, threadId?, autoTitle? }` | `{ task }` |
 | `tasks.update` | `{ taskId, rev?, title?, type?, state?, owner?, parentId?, details?, answer?, options?, due?, list?, priority?, kind?, links?, addThread?, beforeId? }` | `{ task }` |
+| `tasks.delete` | `{ taskId }` | `{ deleted: string[] }` |
+
+`autoTitle: true` (the New task box, for anything longer than a short line)
+says `title` is a rough one and `details` is everything typed: after
+answering, the runner asks the small model for a short title from the
+details (`task-titles.ts`, feature `task-titles`) and sets it with `by:
+"librarian"`, unless the title changed meanwhile. No pool, no room or a
+private folder leaves the rough title. An older runner ignores the flag.
+
+`tasks.delete` removes a task for good, with its subtasks, comments and
+history, and answers every id it removed. Only the user's app calls it (the
+agents' tools only drop). The runner keeps the ids in `tasks.json` until
+Convex has deleted them too (`sync:deleteProjectTasks`, API 146), and ignores
+those rows meanwhile; against an older backend it refuses, so the task is
+dropped instead. An older runner answers "no such method".
 
 `null` clears `owner`, `parentId`, `details`, `answer`, `options`, `due`, `list`, `priority`, `kind` or `links`.
 Against a backend before API 131, the runner keeps `list`, `priority`, `kind` and `links` locally in `tasks.json` and strips them on Convex writes while preserving them across Convex snapshots. A

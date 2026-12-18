@@ -34,6 +34,7 @@ import { trimEndOf, trimStartOf } from './linear-text.ts';
 import { isTier1VaultPath, normalizeVaultPath, threadTaint, type VaultDreamerStatus } from './memory-vault.ts';
 import { listMemberships } from './task-activity.ts';
 import { TASK_READY_SYSTEM, getTaskSnapshot, mentionsCondition } from './task-ready.ts';
+import { PROOF_REPLY_CHARS, PROOF_SHOWN, PROOF_SYSTEM, buildProofPrompt, getProofSnapshot, getProofThreads, isAgentSubtask, parseProofVerdicts, type ProofItem } from './task-proof.ts';
 import { TASK_TEXT_MAX } from './project-task-limits.ts';
 import { TASK_TITLE_MAX, type ProjectTask, type ProjectTaskStore } from './project-tasks-store.ts';
 import { heldMode } from './runner/outside.ts';
@@ -182,7 +183,7 @@ const STALE_SHOWN = 25;
 const STALE_THREADS = 12;
 
 // What the librarian needs of the project task store (project-tasks-store.ts).
-export type LibrarianTasks = Pick<ProjectTaskStore, 'on' | 'list' | 'create' | 'update'> & Partial<Pick<ProjectTaskStore,'workspace' | 'readyOn' | 'canSuggest' | 'markReady'>>;
+export type LibrarianTasks = Pick<ProjectTaskStore, 'on' | 'list' | 'create' | 'update'> & Partial<Pick<ProjectTaskStore,'workspace' | 'readyOn' | 'canSuggest' | 'markReady' | 'activity'>>;
 
 // A question's title cut to fit, at a word.
 function shortTitle(text: string): string {
@@ -2299,20 +2300,40 @@ export class Librarian {
       const byProject = new Map<string, ProjectTask[]>();
       const tasks = store.list({ all: true });
       const parents = getOpenTaskAncestors(tasks);
+      // With Tasks on, an agent's subtask closes on proof its work is done,
+      // not on going stale (task-proof.ts): one with none sinks quietly.
+      const proven: { t: ProjectTask; threads: ThreadRecord[] }[] = [];
+      const workspace = Boolean(store.workspace?.());
       for (const t of tasks) {
-        if (t.state === 'done' || t.state === 'dropped' || parents.has(t.id) || !isStale(t, now)) continue;
+        if (t.state === 'done' || t.state === 'dropped' || parents.has(t.id)) continue;
+        if (workspace && isAgentSubtask(t)) {
+          const threads = this.proofThreads(t);
+          const judged = this.tasksJudged.get(t.id);
+          if (threads && !(judged && judged.snapshot === getProofSnapshot(t, threads))) proven.push({ t, threads });
+          continue;
+        }
+        if (!isStale(t, now)) continue;
         // Captured ideas can sit for weeks by design. Also never judge
         // a task against a project it has since been moved out of.
         if (store.workspace?.() && t.type === 'task' && t.state === 'todo' && (t.list === 'Backlog' || t.list === 'Up next')) continue;
         // Nor a task the user added themselves: theirs to close, however
-        // long it sits.
-        if (store.workspace?.() && t.by === 'you') continue;
+        // long it sits. Nor any top-level task: the top of the list is
+        // theirs, even one an agent added for them (Mike, 17 Dec 2026, #137).
+        if (store.workspace?.() && (t.by === 'you' || (t.type === 'task' && !t.parentId))) continue;
         if (t.projectIds && !t.projectIds.includes(t.projectId)) continue;
         const judged = this.tasksJudged.get(t.id);
         if (judged && judged.snapshot === getTaskSnapshot(t) && now - judged.at < STALE_MS) continue;
         const list = byProject.get(t.projectId) ?? [];
         list.push(t);
         byProject.set(t.projectId, list);
+      }
+      for (let i = 0; i < proven.length; i += PROOF_SHOWN) {
+        if (this.stopped || this.paused || !store.on()) return;
+        try {
+          await this.closeProven(proven.slice(i, i + PROOF_SHOWN), tasks);
+        } catch (e) {
+          this.log.warn('librarian could not check finished subtasks', { error: String(e) });
+        }
       }
       for (const [projectId, items] of byProject) {
         if (this.stopped || this.paused || !store.on()) return;
@@ -2328,6 +2349,83 @@ export class Librarian {
       this.tasksRun = undefined;
     });
     return this.tasksRun;
+  }
+
+  // The finished threads an agent's subtask can be judged on (task-proof.ts).
+  private proofThreads(t: ProjectTask): ThreadRecord[] | undefined {
+    const byId = new Map(this.host.threadRecords().map((r) => [r.id, r]));
+    return getProofThreads(t, (id) => byId.get(id), (r) => isEligibleSiblingRecord(r, (cwd) => Boolean(this.models?.isPrivateFolder?.(cwd))));
+  }
+
+  // Agent subtasks whose threads have all finished, shown with those
+  // threads' last reports; one a report shows done closes as the
+  // librarian's, with the proof as its comment. No thread, inbox item or
+  // question: the user sees it only if they look at the task.
+  private async closeProven(batch: { t: ProjectTask; threads: ThreadRecord[] }[], tasks: ProjectTask[]): Promise<void> {
+    const store = this.taskStore!;
+    const models = this.models!;
+    const now = this.clock.now();
+    const byId = new Map(tasks.map((t) => [t.id, t]));
+    const items: ProofItem[] = [];
+    for (const { t, threads } of batch) {
+      let comments: string[] = [];
+      try {
+        const page = await store.activity?.({ taskId: t.id });
+        comments = (page?.items ?? []).filter((a) => a.kind === 'comment').slice(-4).map((a) => a.body);
+      } catch {
+        // Comments are extra evidence; the reports alone will do.
+      }
+      items.push({
+        task: t,
+        parent: t.parentId ? byId.get(t.parentId) : undefined,
+        comments,
+        project: ((r) => (r && !r.folders.some((cwd) => this.models?.isPrivateFolder?.(cwd)) ? { title: r.title, state: r.state } : undefined))(this.projects.record(t.projectId)),
+        threads: threads.map((rec) => ({
+          rec,
+          reply: [...this.host.threadGist(rec.id, { recent: 2, chars: PROOF_REPLY_CHARS }).recent].reverse().find((m) => m.who === 'assistant')?.text ?? '',
+        })),
+      });
+    }
+    const res = await models.generate({ feature: 'projects', cwd: batch[0].threads[0].cwd, system: PROOF_SYSTEM, prompt: buildProofPrompt(items, now), maxTokens: 1500, strong: true });
+    if (this.stopped || this.paused || !store.on() || !store.workspace?.()) return;
+    if (!res.ok) {
+      this.log.info('librarian could not check finished subtasks', { reason: res.reason });
+      return;
+    }
+    this.rollDay();
+    this.used(res);
+    const verdicts = parseProofVerdicts(parseAnswer(res.value), items);
+    const current = store.list({ all: true });
+    const parents = getOpenTaskAncestors(current);
+    const live = new Map(current.map((t) => [t.id, t]));
+    const closed: { t: ProjectTask; why: string }[] = [];
+    for (const { t, threads } of batch) {
+      const now2 = live.get(t.id);
+      // Changed while the model was reading, or got open subtasks of its own.
+      if (!now2 || parents.has(t.id) || getTaskSnapshot(now2) !== getTaskSnapshot(t) || !isAgentSubtask(now2)) continue;
+      const v = verdicts.get(t.id);
+      if (!v) {
+        this.tasksJudged.set(t.id, { snapshot: getProofSnapshot(t, threads), at: now });
+        continue;
+      }
+      const why = `Finished${v.thread ? ` (thread ${v.thread.slice(0, 8)})` : v.from === 'project' ? ' (project state)' : ''}: ${v.proof}`;
+      try {
+        store.update(t.id, { rev: t.rev, state: 'done', by: 'librarian', comment: why });
+        closed.push({ t, why });
+      } catch (e) {
+        this.log.info('librarian could not close a finished subtask', { task: t.id, error: String(e) });
+      }
+    }
+    this.log.info('librarian checked finished subtasks', { shown: items.length, closed: closed.length });
+    if (closed.length) this.entry({
+      threadId: '',
+      threadTitle: '',
+      reason: 'tasks',
+      outcome: 'updated',
+      text: `Closed ${closed.length === 1 ? 'a finished subtask' : `${closed.length} finished subtasks`}: ${closed.map((c) => `#${c.t.number} "${c.t.title}" (${c.why})`).join('; ').slice(0, 600)}`,
+      projectIds: [...new Set(closed.flatMap((c) => listMemberships(c.t)))],
+    });
+    this.changed(false);
   }
 
   private async tidyTasks(rec: ProjectRecord, items: ProjectTask[]): Promise<void> {

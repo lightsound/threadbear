@@ -16,6 +16,20 @@ import { threeWays } from '../helpers/routes.ts';
 const MOVED = 'Moved to alex@example.org: alex@example.net hit its 5-hour limit, back at 11:30 am.';
 const at = (s: number) => new Date(Date.parse('2026-11-13T02:00:00Z') + s * 1000).toISOString();
 
+test('the login notice survives a successful retry without sharing the CLI error', () => {
+  const loginNotice = 'Login unavailable on Cloud. Sign in to Codex there, then send your message again.';
+  const error = { type: 'error' as const, message: 'private detail', seq: 2, ts: at(2), threadId: 't', turnId: 'aaaa1111' };
+  assert.equal(toMessageDoc('t', error), undefined);
+  const row = toMessageDoc('t', { ...error, loginNotice })!;
+  assert.equal(row.text, loginNotice);
+  const events = relayEvents('t', [
+    { seq: 1, role: 'user', text: 'Start', turn: 'aaaa1111', at: at(1) },
+    row,
+    { seq: 3, role: 'user', text: 'Retry', turn: 'bbbb2222', at: at(3) },
+  ], { runnerId: 'cloud', status: 'idle' }, [], false, 'Cloud') as Record<string, unknown>[];
+  assert.deepEqual(events.filter((e) => e.type === 'turn.completed').map((e) => e.outcome), ['failed', 'completed']);
+});
+
 test('a move to or from Hibernating or the archive goes up as a note row too, as the Mac shows it', () => {
   const note = (text: string) => toMessageDoc('t1', { type: 'system.note', seq: 8, ts: at(0), threadId: 't1', text } as never);
   for (const text of [

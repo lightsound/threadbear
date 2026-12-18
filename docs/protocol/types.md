@@ -340,6 +340,21 @@ type ThreadWorktree = {
   path: string          // the worktree's root folder
 }
 
+// Something still open on a done card (see Loose ends in threads.md).
+type LooseEnd = {
+  kind: "unlanded" | "uncommitted" | "unpushed" | "unmerged" | "thread" | "running" | "scheduled"
+                        // show an unknown kind as its text
+  text: string          // the whole line in plain words: "PR #59 in
+                        // components-submissions-directory isn't merged"
+  threadId?: string     // thread: the thread it started
+  at?: string           // scheduled: when it runs next
+  url?: string          // unmerged with an open PR: the PR's address,
+                        // "https://github.com/<owner>/<repo>/pull/59"
+  label?: string        // with url: the chip's words, "<repo> #59"
+  after?: string        // with url: the words after the chip, "isn't merged"
+                        // or "is still a draft"
+}
+
 // A project a thread is in, as its summary shows it.
 type ThreadProject = {
   id: string

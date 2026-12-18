@@ -580,31 +580,42 @@ The runner keeps it as a `system.note` in the Codex thread like other
 deprecations, rather than sending a runner-wide `runner.notice`.
 
 
-Claude Ask/Auto sessions on macOS and Linux require the CLI's OS sandbox for shell
-commands: `failIfUnavailable`, no unsandboxed escape, and a read/write denial for the
-runner's secrets directory, and a write denial for the rest of its data folder,
-for where a link straight in that folder leads and for the email watcher's
-scripts (`outsideDenies`, secrets-guard.ts, sent again before a shell call when
-they changed; docs/protocol/outside.md, "A linked runner.json, and what the
-watcher runs"). Where it can't run (`sandbox-ready.ts`: Linux without
-working bubblewrap and socat), no sandbox setting is sent, so the session starts,
-and restricted shell calls are refused with the reason. On Windows no sandbox
-setting is sent and shells keep only the command-text guard until Claude's Windows
-sandbox works (Mike, 1 Dec 2026). Command-text checks remain defense in depth. Mode switches serialize the SDK's live sandbox settings and permission mode acknowledgements; shell hooks fail closed until the sandbox change lands.
+Claude sessions get no `sandbox` settings from the runner, in any mode, on any
+platform (Mike, 17 Dec 2026): a sandbox the user set in their own Claude
+settings applies as they set it, unsandboxed retries included, and the runner
+never refuses a shell call for the sandbox's sake. Every Claude session is
+started with `autoMode` rules as flag settings (`settings`, the SDK's
+`--settings`), which Claude joins to the user's own `autoMode` lists (each
+keeps `"$defaults"`): Threadbear's keys (all of `secrets/`, `ask_secret`
+answers included) and the files it runs or trusts are off limits to the
+agent, while `tb` and its logs and threads stay allowed
+(`runner/src/auto-mode-rules.ts`). Each path is named as written and as
+the disk has it where those differ. One with a backtick, a control
+character, a line break or a Unicode format character (a bidi override, a
+zero-width one) in it, or over 400 characters, is left out; past a rule's
+own paths at most 12 more are listed, and none once the rule reaches 2,000
+characters. General words stand in for whatever is left out. The rules go
+out as the session starts. After that a call below Full access that the
+runner's main hook sees, at most once every 10 seconds, and a switch to
+Auto (`setPermissionMode`, or a plan approved into Auto) kick a check, and
+they're sent with `applyFlagSettings` if they changed (an account added,
+the email watcher's command). That's best effort, and nothing waits for
+it: not the call, and not the mode switch, so it's unordered against
+either. One send is out at a time, and a list that changed meanwhile goes
+once it settles; a send the CLI hasn't answered in 30 seconds stops
+holding up the next. A failure is logged and tried again with a later
+call, and never refuses one. Below Full access the command-text guard and
+file-tool refusals (`denySecrets`) still refuse naming the runner's
+secrets, `ask_secret` answers included (so a thread's own commands can't
+use one until it's on Full access, as before), and an edit to its data
+folder, where a link straight in that folder leads, or the email watcher's
+scripts (docs/protocol/outside.md, "A linked runner.json, and what the
+watcher runs"). A mode switch is the SDK's `setPermissionMode` alone.
 
 An unsigned old draining peer keeps transcript and read access, but its caller
 authority is capped at Ask until a signed new generation owns the thread. A signed
 mode snapshot can only be lowered by ordinary thread notifications, never raised.
-Restricted Claude shells also cannot write the runner data directory directly.
-The shell hook checks the CLI's effective merged sandbox settings on every call;
-inherited exclusions or read exceptions that defeat isolation require Full access
-or removal of the exception. `filesystem.allowRead` accepts concrete `~/...`
-paths (such as `~/.ssh`, unless effective `env.HOME` differs from the user's
-home folder) as well as absolute paths when provably disjoint from the runner's
-secrets, while bare `~`, `~/`, `~user/...`, `.` or `..` segments, wildcards,
-variable syntax, dangling or `/proc`/`/dev/fd` symlink chains, paths overlapping
-the runner's secrets, and `~/...` paths widening back to the home folder are
-refused. Native settings and instruction sources still load.
+Native settings and instruction sources still load.
 
 Signed draining authority is a short lease: refreshed each second and capped at
 Ask after five seconds without a valid response, using a monotonic local clock.

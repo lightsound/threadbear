@@ -70,8 +70,12 @@ Built 28 Oct 2026 (thread 66935d23).
   page (below). Unknown paths fall back to `index.html`, so `/t/<id>`
   works cold.
 - When a runner opts in to the Tasks experiment (API 141), the signed-in
-  rail adds **Tasks** at `/tasks`. It groups that runner's work by status,
-  including tasks with no project. Filter by project or tag, save a task
+  rail adds **Tasks** at `/tasks`. It lists that runner's work as the Mac's
+  Tasks page does (`web/src/task-view.ts`, a port of
+  `desktop/core/src/task_view.rs`): newest added first, done and dropped
+  hidden, subtasks folded under their parent with a count. Three menus
+  beside the add box sort it, group it and pick what shows, kept in the
+  browser's storage. Filter by project or tag, save a task
   to Backlog with optional projects and tags, or select a row for its
   history and comments. These go directly to Convex even if the runner
   is asleep. Saving or commenting leaves threads alone.
