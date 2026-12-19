@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 use threadbear_core::composer::{self, OWN_ANSWER};
-use threadbear_core::reducer::{Ask, AskNote, AsksCard, RowContent};
+use threadbear_core::reducer::{Ask, AskNote, AskRule, AsksCard, RowContent};
 
 /// What Mike has picked on the open card, kept with the composer so it
 /// survives moving to another thread and back (AppModel's askPicks, nextPicks
@@ -845,7 +845,26 @@ impl Composer {
         }
         let answers_json: Vec<Value> = answers
             .iter()
-            .map(|(_, a)| json!({ "action": a.action, "answer": a.answer }))
+            .map(|(i, a)| {
+                let mut answer = json!({ "action": a.action, "answer": a.answer });
+                let ask = card.asks.get(*i);
+                // The buttons it drew, and what a rule card drew in place of
+                // its words: a card is drawn from the thread's events, so the
+                // runner checks these against the proposal before it acts.
+                if let Some(ask) = ask {
+                    answer["options"] = json!(composer::choices(ask));
+                }
+                if let Some(rule) = ask.and_then(|ask| ask.rule.as_ref()) {
+                    answer["rule"] = rule.to_json();
+                }
+                // And whether it drew anything beside the words and buttons
+                // (a reason, a note under a button, a link): a rule card of
+                // the runner's has none, so one that did isn't acted on.
+                if ask.is_some_and(Ask::draws_extras) {
+                    answer["extras"] = json!(true);
+                }
+                answer
+            })
             .collect();
         let images = composer::note_images(&card.asks, &picks, &self.card.notes);
         Some((
@@ -1268,7 +1287,7 @@ impl Composer {
             .find(|(i, _)| card.can_answer(*i) && !filled.contains_key(&(*i as i64)))
             .map(|(_, ask)| ask)
             .or_else(|| card.asks.first())?;
-        let plain = threadbear_core::sidebar::preview_plain(&ask.action);
+        let plain = threadbear_core::sidebar::preview_plain(ask.preview_words());
         (!plain.is_empty()).then_some(plain)
     }
 
@@ -1481,41 +1500,14 @@ impl Composer {
                 }
             }
         }
-        // A task the agent offers to keep (a "Track: " row) goes in a strip
-        // of its own: ticked, it's added there and then, not sent.
-        let offers = self.task_offer_rows(card, cx);
         let closes = self.task_close_rows(cx);
-        if !offers.is_empty() || !closes.is_empty() {
-            column = self.render_done_tasks(column, card, &closes, &offers, cx);
+        if !closes.is_empty() {
+            column = self.render_done_tasks(column, &closes, cx);
         }
-        if card.next.len() > offers.len() {
-            column = self.render_done_follow_ups(column, card, &offers, &this, window, cx);
+        if !card.next.is_empty() {
+            column = self.render_done_follow_ups(column, card, &this, window, cx);
         }
         column.into_any_element()
-    }
-
-    /// Which of the card's follow-ups are task offers, by index. None with
-    /// Tasks off, on another runner's thread (its tasks live there), or when
-    /// the rows are directions to pick one of.
-    fn task_offer_rows(&self, card: &AsksCard, cx: &App) -> Vec<usize> {
-        let local = self.app.upgrade().is_some_and(|app| {
-            let state = app.read(cx);
-            state.task_workspace_on()
-                && self
-                    .thread_id
-                    .as_ref()
-                    .and_then(|id| state.threads.get(id))
-                    .is_some_and(|t| !t.is_remote())
-        });
-        if !local || card.next_pick_one() {
-            return Vec::new();
-        }
-        card.next
-            .iter()
-            .enumerate()
-            .filter(|(_, row)| threadbear_core::project_tasks::track_offer(row).is_some())
-            .map(|(index, _)| index)
-            .collect()
     }
 
     /// The user's tasks an agent finished in this thread, which close when
@@ -1540,18 +1532,15 @@ impl Composer {
             .collect()
     }
 
-    /// The Tasks strip. First the tasks that close with the thread, ticked
-    /// until the user unticks one. Then each offered task: ticked, it's in
-    /// Backlog and says so with its number.
+    /// The Tasks strip: the tasks that close with the thread, ticked until
+    /// the user unticks one.
     fn render_done_tasks(
         &self,
         mut column: Div,
-        card: &AsksCard,
         closes: &[(String, u32, String, bool)],
-        offers: &[usize],
         cx: &mut Context<Self>,
     ) -> Div {
-        let (Some(app), Some(thread_id)) = (self.app.upgrade(), self.thread_id.clone()) else {
+        let Some(app) = self.app.upgrade() else {
             return column;
         };
         column = column.child(small_label("Tasks", cx));
@@ -1608,80 +1597,6 @@ impl Composer {
                     app.update(cx, |app, cx| app.set_task_closing(&task_id, !on, cx));
                 }),
             );
-        }
-        for (n, &index) in offers.iter().enumerate() {
-            let n = n + closes.len();
-            let row = card.next[index].clone();
-            let Some(text) = threadbear_core::project_tasks::track_offer(&row) else {
-                continue;
-            };
-            let state = app.read(cx);
-            let added = state.saved_task_offer(&thread_id, &row).map(|t| t.number);
-            let saving = state
-                .tasks
-                .offers_saving
-                .contains(&(thread_id.clone(), row.clone()));
-            let ticked = added.is_some() || saving;
-            let (app, id) = (app.clone(), thread_id.clone());
-            let line = h_flex()
-                .id(("task-offer", index))
-                .w_full()
-                .items_start()
-                .mt(px(if n == 0 { 3. } else { 6. }))
-                .pl(px(metrics::ROW_INSET))
-                .pr(px(8.))
-                .py(px(5.))
-                .rounded(px(6.))
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(metrics::ROW_WORDS - metrics::ROW_INSET))
-                        .h(px(style::size::BODY_LINE))
-                        .flex()
-                        .items_center()
-                        .child(tick_circle(ticked, None, cx)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(px(style::size::BODY))
-                        .line_height(px(style::size::BODY_LINE))
-                        .text_color(style::label_text(cx))
-                        .child(format!("Track: {text}")),
-                );
-            // `tipped` so the tick has a name to press it by.
-            let line = match added {
-                Some(number) => crate::highlights::tipped_as(
-                    line.child(
-                        div()
-                            .flex_none()
-                            .ml(px(8.))
-                            .text_size(px(style::size::SMALL))
-                            .line_height(px(style::size::BODY_LINE))
-                            .text_color(style::secondary_label(cx))
-                            .child(format!("Added as #{number}")),
-                    ),
-                    "In Backlog on your Tasks page",
-                    Role::GenericContainer,
-                )
-                .into_any_element(),
-                None if saving => crate::highlights::tipped_as(
-                    line,
-                    "Adding to your tasks",
-                    Role::GenericContainer,
-                )
-                .into_any_element(),
-                None => crate::highlights::tipped(
-                    line.cursor_pointer().hover(|s| s.bg(style::hover_fill(cx))),
-                    "Add this to your tasks, in Backlog",
-                )
-                .on_click(move |_, _, cx| {
-                    app.update(cx, |app, cx| app.save_task_offer(&id, &row, cx));
-                })
-                .into_any_element(),
-            };
-            column = column.child(line);
         }
         column
     }
@@ -1788,7 +1703,6 @@ impl Composer {
         &mut self,
         mut column: Div,
         card: &AsksCard,
-        offers: &[usize],
         this: &gpui::WeakEntity<Self>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1804,10 +1718,6 @@ impl Composer {
         ));
         let mut first = true;
         for (index, follow_up) in card.next.iter().enumerate() {
-            // Task offers have their own strip above.
-            if offers.contains(&index) {
-                continue;
-            }
             let top = if std::mem::take(&mut first) { 3. } else { 6. };
             let (ticked, explained) = (
                 self.card.next_picks.contains(&(index as i64)),
@@ -2268,13 +2178,19 @@ pub(crate) trait AskHost: Sized + 'static {
         let (origin, cwd) = self.ask_place(cx);
         // The paragraph, 12 under what's above, in a message's markdown, so a
         // list in the why looks the way it would in the message.
-        let text = crate::open_gate::reading_markdown_view(
-            ("ask-text", index),
-            ask_paragraph(ask),
-            origin,
-            &cwd,
-        )
-        .style(self.ask_reading_style(cx));
+        // A rule card's question is the runner's own words about a rule, so
+        // plain text like the blocks under it: nothing in a rule is markup.
+        let text = match &ask.rule {
+            Some(rule) => div().w_full().child(rule.title.clone()).into_any_element(),
+            None => crate::open_gate::reading_markdown_view(
+                ("ask-text", index),
+                ask_paragraph(ask),
+                origin,
+                &cwd,
+            )
+            .style(self.ask_reading_style(cx))
+            .into_any_element(),
+        };
         let paragraph = if numbered {
             // The number where a list's goes (MarkdownRenderer.markerStart).
             h_flex()
@@ -2300,6 +2216,9 @@ pub(crate) trait AskHost: Sized + 'static {
                 .line_height(px(style::size::BODY_LINE))
                 .child(paragraph),
         );
+        if let Some(rule) = &ask.rule {
+            block = block.child(rule_change(rule, indent, cx));
+        }
         // A quiet line of its own, 2 under the paragraph.
         if let Some(place) = ask.where_.as_deref().filter(|w| !w.is_empty()) {
             block = block.child(
@@ -3003,6 +2922,12 @@ impl Composer {
                 choices.join(" | "),
                 answer
             ));
+            // A rule card's blocks, as drawn under its question.
+            if let Some(rule) = &ask.rule {
+                lines.push(format!("     rule: {}", rule.title));
+                lines.extend(rule.remove.iter().map(|l| format!("     out: {l}")));
+                lines.extend(rule.add.iter().map(|l| format!("     in: {l}")));
+            }
         }
         Some(lines)
     }
@@ -3242,23 +3167,7 @@ impl Composer {
                 .upgrade()
                 .map(|pane| pane.read(cx).task_pills(usize::MAX, cx))
                 .unwrap_or_default();
-            let offers = self.task_offer_rows(&card, cx);
             for (i, next) in card.next.iter().enumerate() {
-                // A task offer is ticked once it's added, and says as what.
-                if offers.contains(&i) {
-                    let added =
-                        self.app
-                            .upgrade()
-                            .zip(self.thread_id.as_ref())
-                            .and_then(|(app, id)| {
-                                app.read(cx).saved_task_offer(id, next).map(|t| t.number)
-                            });
-                    lines.push(match added {
-                        Some(number) => format!("[x] {next} (added #{number})"),
-                        None => format!("[ ] {next}"),
-                    });
-                    continue;
-                }
                 let tick = if self.card.next_picks.contains(&(i as i64)) {
                     "[x]"
                 } else {
@@ -3421,6 +3330,58 @@ fn apply_card_settle(
     }
 }
 
+/// A rule card's change under its question (Mike's pick, 18 Dec 2026): the
+/// rule line taken out, struck through in a block of its own, then the lines
+/// put in. Plain text, never Markdown, and never cut short: his click
+/// approves the rule as its characters are, so he sees every one.
+fn rule_change(rule: &AskRule, indent: Pixels, cx: &App) -> AnyElement {
+    let line = |text: &str, removed: bool| {
+        let (bar, wash) = if removed {
+            (style::diff_removed_gutter(cx), style::diff_removed_bg(cx))
+        } else {
+            (style::diff_added_gutter(cx), style::diff_added_bg(cx))
+        };
+        div()
+            .w_full()
+            .min_w_0()
+            .px(px(metrics::RULE_PAD_X))
+            .py(px(metrics::RULE_PAD_Y))
+            .rounded(px(6.))
+            .border_l(px(3.))
+            .border_color(bar)
+            .bg(wash)
+            .text_size(px(style::size::WORK))
+            .line_height(px(metrics::RULE_LINE))
+            .when(removed, |d| {
+                d.text_color(style::quiet_text(cx)).line_through()
+            })
+            .child(text.to_owned())
+    };
+    v_flex()
+        .w_full()
+        .pl(indent)
+        .mt(px(metrics::RULE_BEFORE))
+        .gap(px(metrics::RULE_GAP))
+        .children(rule.remove.iter().map(|text| line(text, true)))
+        .children(rule.add.iter().map(|text| line(text, false)))
+        .into_any_element()
+}
+
+/// How tall a rule card's blocks are, about: for is_paged, which can't measure.
+fn rule_change_height(rule: &AskRule) -> f32 {
+    // Characters on a line of a block at its text size.
+    let width_chars = 60_f32;
+    let blocks = rule.remove.iter().chain(&rule.add);
+    let count = blocks.clone().count() as f32;
+    let lines: f32 = blocks
+        .map(|text| (text.chars().count() as f32 / width_chars).ceil().max(1.))
+        .sum();
+    metrics::RULE_BEFORE
+        + lines * metrics::RULE_LINE
+        + count * 2. * metrics::RULE_PAD_Y
+        + (count - 1.).max(0.) * metrics::RULE_GAP
+}
+
 /// Over this, a card of several asks shows one at a time (ComposerCardHost.
 /// pagedOver is 240 pt). The Swift app measures the laid-out text; this
 /// estimates it from the same line heights, and the first frame can't be
@@ -3435,10 +3396,16 @@ pub(crate) fn is_paged(card: &AsksCard) -> bool {
         .asks
         .iter()
         .map(|ask| {
-            let lines: f32 = ask_paragraph(ask)
+            // A rule card draws its short question, then the change in blocks.
+            let paragraph = match &ask.rule {
+                Some(rule) => rule.title.clone(),
+                None => ask_paragraph(ask),
+            };
+            let lines: f32 = paragraph
                 .split('\n')
                 .map(|line| (line.chars().count() as f32 / width_chars).ceil().max(1.))
                 .sum();
+            let change = ask.rule.as_ref().map_or(0., rule_change_height);
             let place = if ask.where_.as_deref().is_some_and(|w| !w.is_empty()) {
                 metrics::ASK_AFTER + metrics::WHERE_LINE
             } else {
@@ -3458,7 +3425,7 @@ pub(crate) fn is_paged(card: &AsksCard) -> bool {
                 .count();
             let answers =
                 links + 12. + 32. * (composer::choices(ask).len() + 1) as f32 + 13. * notes as f32;
-            metrics::ASK_BEFORE + lines * style::size::BODY_LINE + place + answers
+            metrics::ASK_BEFORE + lines * style::size::BODY_LINE + change + place + answers
         })
         .sum();
     metrics::HEADING + metrics::HEADING_SPACING + height > 240.
@@ -3539,6 +3506,13 @@ pub(crate) mod metrics {
     pub const ASK_BEFORE: f32 = 12.;
     pub const ASK_AFTER: f32 = 2.;
     pub const WHERE_LINE: f32 = 19.;
+    /// A rule card's blocks: 8 under its question, 6 apart, their text at
+    /// the small size with room round it.
+    pub const RULE_BEFORE: f32 = 8.;
+    pub const RULE_GAP: f32 = 6.;
+    pub const RULE_LINE: f32 = 20.;
+    pub const RULE_PAD_X: f32 = 12.;
+    pub const RULE_PAD_Y: f32 = 8.;
     /// A line of buttons, 6 under what's over it: rows that wrap keep this apart.
     pub const BUTTON_LINE: f32 = 38.;
     pub const BUTTONS_BEFORE: f32 = 6.;
@@ -3990,8 +3964,29 @@ pub(crate) fn done_archive_words(archived: bool) -> (&'static str, &'static str)
 #[cfg(test)]
 mod tests {
     // By name: the kit's prelude has a `test` of its own.
-    use super::{ask_paragraph, starts_a_block};
-    use threadbear_core::reducer::Ask;
+    use super::{ask_paragraph, metrics, rule_change_height, starts_a_block};
+    use threadbear_core::reducer::{Ask, AskRule};
+
+    #[test]
+    fn a_rule_cards_blocks_count_toward_its_height() {
+        let short = AskRule {
+            title: "Add this rule to your global rules?".into(),
+            remove: vec![],
+            add: vec!["- Always run the linter before landing.".into()],
+        };
+        let one = metrics::RULE_BEFORE + metrics::RULE_LINE + 2. * metrics::RULE_PAD_Y;
+        assert_eq!(rule_change_height(&short), one);
+        // A long rule in place of an old one: two blocks, the long one on three lines.
+        let swap = AskRule {
+            remove: vec!["- Run slack-read for Slack.".into()],
+            add: vec!["x".repeat(150)],
+            ..short
+        };
+        assert_eq!(
+            rule_change_height(&swap),
+            one + 3. * metrics::RULE_LINE + 2. * metrics::RULE_PAD_Y + metrics::RULE_GAP
+        );
+    }
 
     #[test]
     fn an_ask_that_reads_as_markdown_structure_stays_words() {

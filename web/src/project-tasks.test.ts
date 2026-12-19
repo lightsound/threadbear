@@ -1,7 +1,7 @@
 // node --test web/src/project-tasks.test.ts
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { canAddTasks, cleanTitle, grouped, isPending, nextState, ownerLabel, statusOf, threadLive, withAdding, withTicks, type ProjectTask, type ThreadLive } from './project-tasks.ts';
+import { canAddTasks, canSaveFollowUps, cleanTitle, followUpTitle, grouped, isPending, nextState, ownerLabel, statusOf, threadLive, withAdding, withTicks, type ProjectTask, type ThreadLive } from './project-tasks.ts';
 import type { ThreadRow } from './sections.ts';
 
 let n = 0;
@@ -139,4 +139,25 @@ test('Tasks puts Backlog and Up next under their own headings and surfaces a wai
   assert.equal(groups[0].rows[0].task.id, child.id);
   assert.equal(groups.at(-1)?.rows.length, 1);
   assert.deepEqual(grouped([next, backlog], quiet).map((group) => group.status), ['todo']);
+});
+
+test('Save as task fills the title from a follow-up: link words, cut at a word to fit 80', () => {
+  assert.equal(followUpTitle('Rename the helper file'), 'Rename the helper file');
+  assert.equal(followUpTitle('Review [PR #59](https://github.com/o/r/pull/59) with [the fix](thread:abc).'), 'Review PR #59 with the fix');
+  const long = 'Install the latest Threadbear iPhone build on my phone, then check the Done card, the Tasks sheet and the new Save as task button';
+  const title = followUpTitle(long);
+  assert.ok(title.length <= 80, title);
+  assert.ok(long.startsWith(title));
+  assert.equal(title, 'Install the latest Threadbear iPhone build on my phone, then check the Done card');
+  // The cut drops a comma it lands after.
+  const comma = 'a'.repeat(70) + ' ninety, and then a great deal more that does not fit';
+  assert.equal(followUpTitle(comma), 'a'.repeat(70) + ' ninety');
+  assert.equal(followUpTitle('x'.repeat(100)), 'x'.repeat(80));
+  assert.equal(followUpTitle('Ship it.'), 'Ship it');
+});
+
+test('Save as task needs a backend with createTask details and threadId (API 147)', () => {
+  assert.equal(canSaveFollowUps(undefined), false);
+  assert.equal(canSaveFollowUps(146), false);
+  assert.equal(canSaveFollowUps(147), true);
 });

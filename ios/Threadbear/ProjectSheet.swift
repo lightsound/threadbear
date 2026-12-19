@@ -270,10 +270,8 @@ struct TaskWorkspaceSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var selection = ""
-    @State private var project = ""
-    @State private var title = ""
     @State private var tasks: [PhoneTask]?
-    @State private var saving = false
+    @State private var newTaskShown = false
     @State private var note = ""
     @State private var unfolded: Set<String> = []
     @AppStorage("taskSort") private var sort = TaskSort.added
@@ -307,9 +305,9 @@ struct TaskWorkspaceSheet: View {
                 ToolbarItem(placement: .topBarLeading) { viewMenu }
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
+            .sheet(isPresented: $newTaskShown) { NewTaskSheet(runnerId: runner?.id) }
             .task(id: runner?.id) {
                 tasks = nil
-                project = ""
                 note = ""
                 guard let id = runner?.id, let backend = model.backend else { return }
                 do {
@@ -356,22 +354,20 @@ struct TaskWorkspaceSheet: View {
                     ForEach(runners) { Text($0.name).tag($0.id) }
                 }
             }
-            TextField("New task", text: $title, axis: .vertical)
-            HStack {
-                Picker("Project", selection: $project) {
-                    Text("No project").tag("")
-                    ForEach(model.projectList.filter { $0.runnerId == runner.id }) { Text($0.title).tag($0.id) }
-                }.labelsHidden()
-                Spacer()
-                Button { Task { await save(runner.id) } } label: {
-                    if saving { ProgressView() } else { Text("Save") }
+            Button { newTaskShown = true } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "plus.circle.fill").font(.title3)
+                    Text("New task").foregroundStyle(.secondary)
+                    Spacer()
+                    Image(systemName: "mic").foregroundStyle(.secondary)
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || title.utf16.count > 80)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel("New task")
+            .accessibilityHint("Type or dictate it; the rest is filled in for you")
         } footer: {
-            if title.utf16.count > 80 { Text("Keep the title to 80 characters or fewer.") }
-            else if !note.isEmpty { Text(note) }
+            if !note.isEmpty { Text(note) }
             else if !runner.isOnline(at: now) { Text("\(runner.name) offline · You can still save tasks") }
             else if let tasks {
                 let c = TaskView.counts(pairs(tasks), now: now)
@@ -379,7 +375,6 @@ struct TaskWorkspaceSheet: View {
                       c.addedThisWeek > 0 ? "\(c.addedThisWeek) added this week" : nil].compactMap { $0 }.joined(separator: " · "))
             }
         }
-        .disabled(saving)
     }
 
     private func pairs(_ tasks: [PhoneTask]) -> [TaskView.Pair] {
@@ -498,17 +493,6 @@ struct TaskWorkspaceSheet: View {
             if let tags = t.tags, !tags.isEmpty { parts.append(tags.joined(separator: ", ")) }
         }
         return parts.joined(separator: " · ")
-    }
-
-    private func save(_ runner: String) async {
-        guard let backend = model.backend, !saving else { return }
-        saving = true
-        defer { saving = false }
-        do {
-            _ = try await backend.createTask(runnerId: runner, title: title, projectIds: project.isEmpty ? [] : [project])
-            title = ""
-            note = "Saved to Backlog · No thread started"
-        } catch { note = error.localizedDescription }
     }
 }
 

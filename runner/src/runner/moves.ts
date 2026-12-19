@@ -182,7 +182,9 @@ function dropMovedPowers(rec: Record<string, any>): boolean {
   let changed = false;
   // agentNotice: a move's notice still waiting for the agent names the old
   // runner's folders, which aren't this one's (Codex's review, 1 Dec 2026).
-  for (const key of ['interruptedMessages', 'interruptedCeilings', 'messageRecoveries', 'agentNotice']) {
+  // council, councilOf: a council's seats and their copies of the folder
+  // are on the machine it left (runner/council.ts).
+  for (const key of ['interruptedMessages', 'interruptedCeilings', 'messageRecoveries', 'agentNotice', 'council', 'councilOf']) {
     if (rec[key] !== undefined) {
       delete rec[key];
       changed = true;

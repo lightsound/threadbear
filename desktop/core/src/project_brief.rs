@@ -126,7 +126,7 @@ impl ProjectBrief {
                 .iter()
                 .flatten()
                 .filter(|a| a.ticked != Some(true))
-                .map(|a| preview_plain(&a.action))
+                .map(|a| preview_plain(a.preview_words()))
                 .filter(|s| !s.is_empty())
                 .collect();
 

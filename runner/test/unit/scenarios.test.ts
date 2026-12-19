@@ -15,6 +15,7 @@ import { taskRouter } from '../../src/handover.ts';
 import { FakeClock } from '../../src/clock.ts';
 import { nullLogger } from '../../src/log.ts';
 import type { LabReviewLedger } from '../../src/protocol.ts';
+import { noteCard } from '../../src/note-card.ts';
 import assert from 'node:assert/strict';
 import { playInto, threeWays, type View } from '../helpers/routes.ts';
 import { call as backendCall, load, memoryBackend } from '../helpers/convex-memory.ts';
@@ -79,6 +80,28 @@ test('a missing login reaches the phone and the remote failed turn, other errors
   const other = await threeWays((p) => p.fail('Login unavailable on private-host. Private CLI output.'));
   assert.deepEqual(other.views.phone.notes, []);
   assert.doesNotMatch(JSON.stringify(other.relayEvents), /private-host/);
+});
+
+// A note's pill (API 148): the phones and the website get the card the Mac
+// reads from the same words (note-card.ts, desktop note_view), and another
+// Mac's relay rows carry it too.
+test("the phone and the website get each note with the card the Mac draws it as", async () => {
+  const { views, refused, backend: b, threadId } = await threeWays((p) => {
+    p.say('Done.');
+    p.endTurn({ needs: 'nothing' });
+    p.loginMoved();
+    p.quietlyArchived('Only a status update.');
+  });
+  assert.deepEqual(refused, []);
+  assert.equal(views.here.notes.length, 2);
+  const page = (await backendCall(b.ctx, load('phone').messages!, { token: 'phone-token', threadId, notes: true })) as { messages: { role: string; text: string; noteCard?: unknown }[] };
+  const notes = page.messages.filter((m) => m.role === 'note');
+  assert.deepEqual(notes.map((m) => m.text), views.here.notes);
+  assert.deepEqual(notes.map((m) => m.noteCard), views.here.notes.map(noteCard));
+  assert.deepEqual(notes.map((m) => (m.noteCard as { kind: string }).kind), ['login', 'archive']);
+  assert.equal(page.messages.some((m) => m.role !== 'note' && m.noteCard), false, 'only a note has a card');
+  const relayed = (await backendCall(b.ctx, load('relay').remoteMessages!, { key: 'owner-key', threadId, notes: true })) as { messages: { role: string; text: string; noteCard?: unknown }[] };
+  assert.deepEqual(relayed.messages.filter((m) => m.role === 'note').map((m) => m.noteCard), views.here.notes.map(noteCard));
 });
 
 test('each known difference is still a difference, and says why', async () => {
@@ -324,8 +347,13 @@ test('an agent adds subtasks with a why, and a top-level task only in the words 
   // is told to say so. Their own form is untouched.
   const sub = store.list().find((t) => t.title === 'Check what changed since 1.0.3')!;
   assert.match((await call({ edit: [{ task: sub.id, state: 'done' }] })).content[0].text, /: done$/);
+  me = { projects: [], provider: 'codex', model: 'gpt-6.2', modelInUse: 'gpt-6.2-sol' };
   const waits = await call({ edit: [{ task: mine.id, state: 'done', comment: 'Live at /releases.' }] });
   assert.equal(waits.isError, undefined);
+  // Its comment names the model the turn ran on, for the timeline.
+  const said = (await store.activity({ taskId: mine.id })).items.findLast((i) => i.kind === 'comment')!;
+  assert.deepEqual([said.by, said.provider, said.model], ['agent', 'codex', 'gpt-6.2-sol']);
+  me = { projects: [] };
   assert.match(waits.content[0].text, /closes when they archive this thread/);
   assert.equal(store.get(mine.id)!.state, 'todo');
   assert.deepEqual(store.pendingCloses('source').map((t) => t.id), [mine.id]);
@@ -411,9 +439,9 @@ test('a task hint in chat is local, expires and cannot overwrite edits or dismis
 // docs/protocol/task-workspace.md, "On the phone and the website": the done
 // card's Tasks strip reaches the phone and the website on the thread's row,
 // and their ticks come back as commands that do what the Mac's do. Before,
-// a "Track: " row was only a follow-up there, and archiving on the phone
-// closed tasks the card never mentioned.
-test('the phone and website see the Tasks strip, and their ticks add, untick and close as on the Mac', async () => {
+// archiving on the phone closed tasks the card never mentioned. A "Track: "
+// row is a follow-up everywhere since offers were retired (18 Dec 2026).
+test('the phone and website see the Tasks strip, and their ticks untick and close as on the Mac', async () => {
   process.env.RUNNER_KEY = 'owner-key';
   delete process.env.RUNNER_KEY_NEXT;
   const b = memoryBackend();
@@ -441,10 +469,9 @@ test('the phone and website see the Tasks strip, and their ticks add, untick and
     subscriber: { subscribe: (fn: string, _a: unknown, update: (v: unknown) => void) => ((fn === 'sync:pendingCommands' ? (deliver = update) : undefined), () => undefined), close: () => undefined },
     commands: { update: (p: never) => h.runner.update(p) },
     doneTasks: {
-      shown: (id: string, next: readonly string[], pickOne: boolean) => store.doneTasks(id, next, pickOne),
+      shown: (id: string) => store.doneTasks(id),
       threads: () => store.doneTaskThreads(),
       on: () => tasksOn,
-      track: (id: string, text: string) => store.trackOffer(id, text, ['p1']),
       setClosing: (id: string, taskId: string, on: boolean) => store.setClosing(taskId, on, id),
     },
   }));
@@ -461,16 +488,14 @@ test('the phone and website see the Tasks strip, and their ticks add, untick and
     for (let i = 0; i < 20 && ((await backendCall(b.ctx, mods.sync.pendingCommands!, { key: 'owner-key', runnerId: 'mini0000001' })) as unknown[]).length; i++) await new Promise((r) => setTimeout(r, 10));
     await sync.flushNow();
   };
-  assert.deepEqual(await strip(), { closes: [], offers: [{ text: row }] });
+  assert.equal(await strip(), undefined, 'a "Track: " row is only a follow-up');
   // The agent finishes the user's task here: it waits on the archive, ticked.
   store.update(mine.id, { state: 'done', by: 'agent', addThread: id });
   await sync.flushNow();
-  assert.deepEqual(await strip(), { closes: [{ taskId: mine.id, number: mine.number, title: 'Release notes page', on: true }], offers: [{ text: row }] });
-  // Ticked on the phone: added to Backlog, and the row says which number.
+  assert.deepEqual(await strip(), { closes: [{ taskId: mine.id, number: mine.number, title: 'Release notes page', on: true }] });
+  // An older phone's tick on a "Track: " row is refused, adding nothing.
   await tick({ trackOffer: row });
-  const added = store.offerTask({ threadId: id, text: row })!;
-  assert.equal(added.list, 'Backlog');
-  assert.deepEqual(((await strip()) as { offers: unknown[] }).offers, [{ text: row, number: added.number }]);
+  assert.deepEqual(store.list({ all: true }).map((t) => t.title), ['Release notes page']);
   // Unticked, then ticked again, on the phone.
   await tick({ taskClosing: { taskId: mine.id, on: false } });
   assert.equal(((await strip()) as { closes: { on: boolean }[] }).closes[0]!.on, false);

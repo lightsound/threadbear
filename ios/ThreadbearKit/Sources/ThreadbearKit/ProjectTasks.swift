@@ -179,3 +179,43 @@ public struct PhoneActivityPage: Codable, Sendable {
     public var items: [PhoneTaskActivity]
     public var before: String?
 }
+
+/// Save as task on a Done card's follow-up row, as the Mac's: what the form
+/// starts with (docs/protocol/task-workspace.md, "Follow-up suggestions").
+public enum FollowUpTask {
+    /// The server's title limit (runner/src/project-task-limits.ts).
+    public static let titleMax = 80
+    /// The server's details limit (TASK_TEXT_MAX).
+    public static let detailsMax = 2000
+
+    /// The row's words (its links' words, not their Markdown) on one line,
+    /// cut at a word to fit a task's title, without a closing full stop or a
+    /// comma or dash left hanging. A single word too long is cut short.
+    /// Counted in UTF-16, as the server counts.
+    public static func title(_ text: String) -> String {
+        let line = clean(text)
+        guard line.utf16.count > titleMax else { return line }
+        var kept = ""
+        for word in line.split(separator: " ") {
+            let next = kept.isEmpty ? String(word) : kept + " " + word
+            if next.utf16.count > titleMax { break }
+            kept = next
+        }
+        if kept.isEmpty {
+            // One word longer than a title: as much of it as fits.
+            for ch in line where (kept + String(ch)).utf16.count <= titleMax { kept.append(ch) }
+        }
+        return clean(kept.trimmingCharacters(in: CharacterSet(charactersIn: " ,;:-–—")))
+    }
+
+    /// The whole row, as its words, for the task's details.
+    public static func details(_ text: String) -> String {
+        String(AskAnswer.linkWords(text).trimmingCharacters(in: .whitespacesAndNewlines).prefix(detailsMax))
+    }
+
+    private static func clean(_ text: String) -> String {
+        var t = AskAnswer.linkWords(text).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        if t.hasSuffix(".") { t.removeLast() }
+        return t
+    }
+}

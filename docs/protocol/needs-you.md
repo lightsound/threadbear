@@ -913,9 +913,10 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   Only Mike's apps send `answers`: the gate drops them from a thread's key.
 - **Rule asks.** With the memoryVault experiment on, each rule the agent proposed with `propose_rule`
   that turn gets an ask the runner adds after all the agent's own, in the room left (at most three; none for a tainted thread),
-  worded from the signed proposal (`Add this rule to <where>: "<line>"`, the line Markdown-escaped, options `Add` and `Skip`),
-  so the card needs Mike. Add or Skip in `answers` approves or dismisses it once the ask's signed binding holds and the proposal is what it showed (no Add from a phone view the scrubbing changed);
-  settled in Librarian or already in the rules, the ask is `resolved`. More in runner/src/experiments/memoryVault.md.
+  worded from the signed proposal (`Add this rule to <where>: "<line>"`, `Replace this rule in <where>: "<old>" with: "<line>"` or `Remove this rule from <where>: "<old>"` (`these rules`, each quoted, for several old lines), each line Markdown-escaped and whole, up to 1,500 characters; options `Add`, `Replace` or `Remove`, and `Skip`),
+  so the card needs Mike. The ask's `rule` (`AskRule`, backend API 150) says the same in parts, for an app that draws the change in a block of its own in place of the words: `title` (the question), `remove` (the lines taken out) and `add` (the lines put in), each drawn as plain text, never Markdown. An app that draws the parts draws nothing else of the ask but its buttons (no `why`, `where`, links or option notes: a rule ask has none), and sends the parts it drew back with its answer (`answers[].rule`), since they aren't in the words an answer names its ask by, with the buttons it drew (`answers[].options`, for any ask) and `answers[].extras: true` when it drew anything else of an ask (a reason, a note under a button, a link), which stops a rule ask's answer doing anything.
+  Its button or Skip in `answers` approves or dismisses it once the ask's signed binding holds and the proposal is what its words and its `rule` showed, on the card's record and in the answer's `rule` when it has one (nothing approved from a phone view the scrubbing changed);
+  settled in Librarian, already in the rules, or no longer possible (a line it replaces changed, went or doubled, when the proposal is dismissed), the ask is `resolved`. More in runner/src/experiments/memoryVault.md.
 - **Asks settled elsewhere.** An ask on an idle inbox thread's open card
   that Mike has already settled by what he said in another thread (he made that decision there, or started or turned
   down the job it offers) is `resolved` by the runner (`settleAsksElsewhere`), once the librarian's small model has
@@ -933,9 +934,10 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   before either, still asked whether to start both. More in docs/guide.md, "Between related threads".
 
 ```ts
-type Ask = { action: string; where?: string; reply?: string; why?: string; options?: string[]; optionNotes?: string[]; suggested?: number; links?: AskLink[] }
+type Ask = { action: string; where?: string; reply?: string; why?: string; options?: string[]; optionNotes?: string[]; suggested?: number; links?: AskLink[]; rule?: AskRule }
+type AskRule = { title: string; remove?: string[]; add?: string[] }  // a rule ask's change in parts, made by the runner alone ("Rule asks")
 type AskLink = { title: string; url: string }
-type AskAnswer = { action: string; answer: string } // an ask's action and the answer he picked
+type AskAnswer = { action: string; answer: string; options?: string[]; rule?: AskRule; extras?: true } // an ask's action and the answer he picked; `options`: the buttons the app drew, `rule`: a rule ask's parts as it drew them, `extras`: it drew more than the ask's words or parts and its buttons (all three threads.send only, never stored)
 type OpenAsk = Ask & { ticked?: true }
 ```
 
@@ -994,7 +996,7 @@ that isn't archived):
 |---|---|---|
 | `working` | Running | A turn is running or starting, or a message from Mike (or another thread) waits in the runner's queue and will start one by itself: not on a card or out of usage, no hold on its turns, no deferred schedule at the front of the queue, and no failed start since its last turn opened (`Runner.queueStarts`). |
 | `job` | Running | No turn, a background job still going, and nothing asked of Mike that it isn't still working on. |
-| `onThreads` | Running | Its agent put it away to hear back from other threads (`waitingOn`). |
+| `onThreads` | Running | Its agent put it away to hear back from other threads (`waitingOn`), or a council it asked for is working (threads.md, "A council"). |
 | `landing` | Running | Its agent put it away until something it watches for, with commits not on main, or until GitHub workflow runs finish (`awaitingRuns`). |
 | `appRestart` | Running | Its agent put it away until the app restarts onto what it landed (`awaitingAppRestart`). |
 | `sending` | Running | Only an app's own guess while a message is on its way; never sent. |

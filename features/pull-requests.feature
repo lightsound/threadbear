@@ -18,6 +18,16 @@ Feature: Pull requests open beside the thread
     And the PR's checks read "1 of 2 passed" with "Windows failed"
     And the PR's activity includes "Thanks, looking now."
 
+  # desktop/core/src/pr_pictures.rs. Pending: the demo runner has no
+  # GitHub to fetch from; its rules are unit tests there.
+  @pane.prs @gpui-pending
+  Scenario: A PR's screenshots show, and only GitHub's own pictures are fetched
+    Given the PR's description has a table of pictures on GitHub and an <img> tag dropped into a comment
+    And a picture from another site
+    When I follow the PR link "https://github.com/acme/app/pull/72" in the thread
+    Then the pane shows each GitHub picture in its place
+    And nothing is fetched from the other site
+
   # Settings > General > Panels > Open pull requests in the pane.
   @pane.prs @gpui-pending
   Scenario: With PR tabs off, a PR link opens like any other web link

@@ -402,6 +402,7 @@ is done, so a client that waits for it can send big frames straight after.
 | `requests.get` | `{ threadId, approvalId }` | `{ request, target?, runners, fingerprint, missingFolder? }`: another runner's request for a new thread (Asking another runner), exactly as it was filed (`relay:runnerRequest`) but for a folder starting on this Mac, which is the folder it would start in here ("The folder" there), the runner it names if this runner can find it (`{ id, name, self }`), and every runner to pick from instead. `missingFolder` is the folder as filed when it would start here and isn't a folder on this Mac. Main Mac's runner only; `-32602` for no such request on that thread |
 | `requests.answer` | `{ threadId, approvalId, allow: boolean, fingerprint?: string, runnerId?: string }` | `{ thread?: { id, runnerId, runnerName } }`. `fingerprint` is the one `requests.get` gave, and `allow: true` needs it (`-32602` if it differs from the request as it now stands). `allow` starts the filed request (on `runnerId` if given, else the runner it named), marks it allowed and answers its card; otherwise marks it denied and declines the card. `-32602` once the card has closed (answered, expired, declined from the phone) or the request was already answered. Main Mac's runner only |
 | `runners.stats` | `{}` | `{ stats: RunnerMachineStats[] }`: each runner's latest machine figures, `{ runnerId, at, cpuPercent, cores, memUsed, memTotal, diskFree, diskTotal, load1?, uptimeSec, machine?, os? }` (bytes; `uptimeSec` is the machine's). Asking marks them wanted (`sync:watchRunnersFromMac`, at most every 20 s), so every runner reports every 10 s until nobody has asked for 45 s. The Mac app asks only while a runner's details are open in Settings > Runners and its window can be seen. Empty with sync off, on an older backend, or on a runner key. A runner older than this answers `-32601`. The app leaves out a row with a figure past `setRunnerStats`'s limits, as one stored before those were checked would be |
+| `archive.limits` | `{ text?: number \| null }` | `{ limits: { text, isDefault, textTotal, min, max } }` (bytes): the archive's text limit in Convex and what it holds (`tb archive limits`; docs/protocol/keys.md, "Archive text"). With `text` it's set first (a whole number of bytes, or null for the default). Only the main Mac (the owner key) may; a runner key, sync off or a backend older than API 152 answers `-32602` saying which. A runner older than this answers `-32601` |
 | `remoteThreads.list` | `{ forTools?: boolean }` | `RemoteThreads`: other runners' threads for the sidebar (see "Other runners' threads"). `forTools` is a draining runner's agent tools asking the primary: it answers as for its own tools, waiting up to 3 seconds for the backend's rows (Agent tools). Empty with sync off, or before the backend (API 12) has answered. A runner older than this answers `-32601` |
 | `runners.setOrder` | `{ runnerIds: string[] }` | `{}`. Mike's runner order, every runner's id with this one's: the same order the phone sets (`phone:setRunnerOrder`), which a phone's new thread follows, saved with `sync:setRunnerOrder` (backend API 58, the owner key only). It comes back as `RemoteThreads.order` in `remoteThreads.updated`. `-32602` for a list that isn't one of strings; an error on a runner key or an older backend. A runner older than this answers `-32601` |
 | `starredModels.get` | `{}` | `{ models: string[] \| null, rev?: number, synced: boolean }`: models starred in the model picker (`"<provider>:<id>"`, in the order starred), watched from `sync:starredModels` (backend API 116). `synced` is false while sync is off, on an older backend, or before the first backend answer; `models` is `null` when synced and no list has been saved yet (so a client with local stars may seed it once). `rev` increases monotonically on each backend change. A runner older than this answers `-32601` |
@@ -586,9 +587,10 @@ settings applies as they set it, unsandboxed retries included, and the runner
 never refuses a shell call for the sandbox's sake. Every Claude session is
 started with `autoMode` rules as flag settings (`settings`, the SDK's
 `--settings`), which Claude joins to the user's own `autoMode` lists (each
-keeps `"$defaults"`): Threadbear's keys (all of `secrets/`, `ask_secret`
-answers included) and the files it runs or trusts are off limits to the
-agent, while `tb` and its logs and threads stay allowed
+keeps `"$defaults"`): Threadbear's keys (all of `secrets/`) and the files it
+runs or trusts are off limits to the agent, as is listing or changing the
+folder of `ask_secret` answers beside the data folder, while `tb`, its logs
+and threads, and an `ask_secret` answer used inside a command stay allowed
 (`runner/src/auto-mode-rules.ts`). Each path is named as written and as
 the disk has it where those differ. One with a backtick, a control
 character, a line break or a Unicode format character (a bidi override, a
@@ -606,8 +608,7 @@ once it settles; a send the CLI hasn't answered in 30 seconds stops
 holding up the next. A failure is logged and tried again with a later
 call, and never refuses one. Below Full access the command-text guard and
 file-tool refusals (`denySecrets`) still refuse naming the runner's
-secrets, `ask_secret` answers included (so a thread's own commands can't
-use one until it's on Full access, as before), and an edit to its data
+secrets, and an edit to its data
 folder, where a link straight in that folder leads, or the email watcher's
 scripts (docs/protocol/outside.md, "A linked runner.json, and what the
 watcher runs"). A mode switch is the SDK's `setPermissionMode` alone.

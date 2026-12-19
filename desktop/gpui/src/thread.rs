@@ -2527,6 +2527,16 @@ impl ThreadPane {
                 if matches!(row.content, RowContent::Group(_) | RowContent::Tool(_) | RowContent::Reasoning(_)) || row.kind() == threadbear_core::reducer::RowKind::Diff {
                     out["expanded"] = json!(self.row_open(row));
                 }
+                // A system note's pill and, opened, its box (rows/note.rs).
+                if let RowContent::Note(note) = &row.content {
+                    if !row.in_group {
+                        let view = threadbear_core::reducer::note_view(note);
+                        out["note"] = json!({ "kind": format!("{:?}", view.kind), "warning": view.tone == threadbear_core::reducer::NoteTone::Warning, "pill": view.pill_text(), "facts": view.facts.iter().map(|f| json!([f.label, f.value])).collect::<Vec<_>>() });
+                        if view.opens() {
+                            out["expanded"] = json!(self.row_open(row));
+                        }
+                    }
+                }
                 // A review folds only with findings to tuck away.
                 if let RowContent::LabReview(review) = &row.content {
                     if review.folds() {
@@ -2539,6 +2549,10 @@ impl ThreadPane {
                     if message.folds() && self.feed.model().opening_message() != Some(row.id.as_str()) {
                         out["expanded"] = json!(self.row_open(row));
                         out["gist"] = json!(message.gist());
+                        // A schedule's is a pill (rows/note.rs, schedule_pill_row).
+                        if let Some(h) = message.scheduled_header() {
+                            out["note"] = json!({ "kind": "Schedule", "warning": false, "pill": threadbear_core::reducer::schedule_view(&h.title, &message.gist()).pill_text(), "facts": [] });
+                        }
                     }
                 }
                 // My message's changed drafts, drawn as chips under its words

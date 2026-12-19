@@ -4,8 +4,11 @@
 //! project, tags, due, kind), each opening a small searchable menu. A project
 //! is suggested before anything is picked: the thread's, the Tasks filter's,
 //! or one whose name and tasks share a word with the title
-//! (`threadbear_core::task_capture`). Suggestions are drawn in violet with a
-//! sparkle until they're changed or cleared.
+//! (`threadbear_core::task_capture`). Every chip Mike leaves alone is on
+//! automatic, drawn in blue with "auto": the runner's small model fills it
+//! from what he wrote after the save (tasks.create's `autoFields`,
+//! runner/src/task-autofill.ts). Picking anything in a chip's menu, even
+//! "No priority", makes it his; its menu's Automatic hands it back.
 
 use crate::app::Threadbear;
 use crate::highlights::{tipped, tipped_as};
@@ -13,6 +16,7 @@ use crate::project_tasks::{priority_color, status_icon};
 use crate::style::{self, px};
 use crate::task_workspace::{parse_tags, Filter};
 use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::calendar::{CalendarState, Date};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::mac_look;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Sizable as _, WindowExt as _};
@@ -20,7 +24,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::json;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use threadbear_core::project_tasks::{Priority, ProjectTask, Status, WorkKind};
@@ -35,6 +39,7 @@ const SAVE_PADDING: f32 = 8.;
 /// One of the chips' menus.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Picker {
+    List,
     Priority,
     Project,
     Tags,
@@ -46,6 +51,7 @@ impl Picker {
     /// The letter that opens it with ⌘⇧ while the box has the keyboard.
     fn key(self) -> &'static str {
         match self {
+            Self::List => "b",
             Self::Priority => "p",
             Self::Project => "o",
             Self::Tags => "l",
@@ -56,6 +62,7 @@ impl Picker {
 
     fn shortcut(self) -> &'static str {
         match self {
+            Self::List => "⌘⇧B",
             Self::Priority => "⌘⇧P",
             Self::Project => "⌘⇧O",
             Self::Tags => "⌘⇧L",
@@ -66,6 +73,7 @@ impl Picker {
 
     fn placeholder(self) -> &'static str {
         match self {
+            Self::List => "Move to list…",
             Self::Priority => "Set priority…",
             Self::Project => "Search projects…",
             Self::Tags => "Search or add tags…",
@@ -74,18 +82,46 @@ impl Picker {
         }
     }
 
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
+        Self::List,
         Self::Priority,
         Self::Project,
         Self::Tags,
         Self::Due,
         Self::Kind,
     ];
+
+    /// The field's name in tasks.create's `autoFields`.
+    fn auto_field(self) -> &'static str {
+        match self {
+            Self::List => "list",
+            Self::Priority => "priority",
+            Self::Project => "projects",
+            Self::Tags => "tags",
+            Self::Due => "due",
+            Self::Kind => "kind",
+        }
+    }
+
+    /// Its name on its chip while it's on automatic.
+    fn name(self) -> &'static str {
+        match self {
+            Self::List => "List",
+            Self::Priority => "Priority",
+            Self::Project => "Project",
+            Self::Tags => "Tags",
+            Self::Due => "Due",
+            Self::Kind => "Kind",
+        }
+    }
 }
 
 /// What a menu line does when picked.
 #[derive(Clone, Debug, PartialEq)]
 enum Pick {
+    /// Hands the field back to the small model.
+    Auto(Picker),
+    List(String),
     Priority(Option<Priority>),
     Project(Option<String>),
     Tag(String),
@@ -132,11 +168,17 @@ pub(crate) struct TaskCapture {
     suggestion: Option<Suggestion>,
     /// Mike changed the project himself: the box stops guessing.
     projects_touched: bool,
+    /// The fields Mike set himself, empty ones included; the rest are on
+    /// automatic. The project's is `projects_touched`.
+    touched: HashSet<Picker>,
+    list: Option<String>,
     tags: Vec<String>,
     priority: Option<Priority>,
     due: Option<NaiveDate>,
     kind: Option<WorkKind>,
     picker: Option<Picker>,
+    /// The month beside the Due menu's rows (`due_calendar`).
+    due_month: Entity<CalendarState>,
     highlight: usize,
     /// A menu closed by a click outside it, and when: the click on its own
     /// chip that closed it shouldn't open it again.
@@ -147,6 +189,9 @@ pub(crate) struct TaskCapture {
     _keys: Option<Subscription>,
     saving: bool,
     error: Option<String>,
+    /// The thread it was opened for (a row's Track as Task…): the new task
+    /// is linked to it.
+    thread_id: Option<String>,
     /// The ⌘-held keys were on show when it last drew.
     hints_shown: bool,
 }
@@ -171,7 +216,18 @@ impl TaskCapture {
                 .placeholder(placeholder)
         });
         let search = cx.new(|cx| InputState::new(window, cx));
+        let due_month = crate::due_calendar::new_state(None, window, cx);
         let mut subs = vec![
+            cx.subscribe_in(&due_month, window, |this, _, event, window, cx| {
+                if let Some(day) = crate::due_calendar::picked_day(event) {
+                    if this.saving {
+                        return;
+                    }
+                    this.due = Some(day);
+                    this.touched.insert(Picker::Due);
+                    this.close_picker(window, cx);
+                }
+            }),
             cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
                 InputEvent::PressEnter { .. } => this.save(window, cx),
                 InputEvent::Change => this.title_changed(cx),
@@ -222,11 +278,14 @@ impl TaskCapture {
             projects: Vec::new(),
             suggestion: None,
             projects_touched: false,
+            touched: HashSet::new(),
+            list: None,
             tags: Vec::new(),
             priority: None,
             due: None,
             kind: None,
             picker: None,
+            due_month,
             highlight: 0,
             closed_outside: None,
             chip_bounds: Rc::default(),
@@ -234,6 +293,7 @@ impl TaskCapture {
             _keys: keys,
             saving: false,
             error: None,
+            thread_id: None,
             hints_shown: false,
         }
     }
@@ -245,6 +305,12 @@ impl TaskCapture {
             .as_ref()
             .is_some_and(|f| f.contains_focused(window, cx))
             || (self.picker.is_some() && self.search.read(cx).focus_handle(cx).is_focused(window))
+            || (self.picker == Some(Picker::Due)
+                && self
+                    .due_month
+                    .read(cx)
+                    .focus_handle
+                    .contains_focused(window, cx))
     }
 
     /// A key pressed anywhere while the box is open, before the text fields
@@ -312,6 +378,11 @@ impl TaskCapture {
         self.picker = Some(picker);
         self.highlight = 0;
         self.closed_outside = None;
+        if picker == Picker::Due {
+            let due = self.due;
+            self.due_month
+                .update(cx, |m, cx| m.set_date(Date::Single(due), window, cx));
+        }
         self.search.update(cx, |s, cx| {
             s.set_value("", window, cx);
             s.set_placeholder(picker.placeholder(), window, cx);
@@ -351,11 +422,65 @@ impl TaskCapture {
             return Vec::new();
         };
         let query = self.search.read(cx).value().trim().to_owned();
+        let mut rows = Vec::new();
+        // First, the way back to automatic (ticked while it's on it).
+        if query.is_empty() || !rank_choices(&query, &["Automatic"]).is_empty() {
+            rows.push(Row {
+                pick: Pick::Auto(picker),
+                label: "Automatic".to_owned(),
+                bold: None,
+                hint: Some("✦ From your words".to_owned()),
+                checked: self.is_auto(picker),
+            });
+        }
+        rows.extend(self.field_rows(picker, &query, cx));
+        rows
+    }
+
+    /// Whether the small model fills this field (Mike hasn't set it).
+    fn is_auto(&self, picker: Picker) -> bool {
+        if picker == Picker::Project {
+            !self.projects_touched
+        } else {
+            !self.touched.contains(&picker)
+        }
+    }
+
+    /// The open menu's lines for the field itself.
+    fn field_rows(&self, picker: Picker, query: &str, cx: &App) -> Vec<Row> {
+        let query = query.to_owned();
         let ranked = |labels: &[String]| {
             let titles: Vec<&str> = labels.iter().map(String::as_str).collect();
             rank_choices(&query, &titles)
         };
+        let mine = !self.is_auto(picker);
         match picker {
+            Picker::List => {
+                let mut labels: Vec<String> = vec!["Backlog".to_owned()];
+                if self
+                    .app
+                    .upgrade()
+                    .is_some_and(|a| a.read(cx).task_workspace_on())
+                {
+                    labels.push("Up next".to_owned());
+                }
+                labels.extend(
+                    crate::task_row_menu::LIST_PRESETS
+                        .iter()
+                        .filter(|l| **l != "Backlog")
+                        .map(|l| (*l).to_owned()),
+                );
+                ranked(&labels)
+                    .into_iter()
+                    .map(|(i, bold)| Row {
+                        pick: Pick::List(labels[i].clone()),
+                        label: labels[i].clone(),
+                        bold,
+                        hint: None,
+                        checked: mine && self.list.as_deref() == Some(labels[i].as_str()),
+                    })
+                    .collect()
+            }
             Picker::Priority => {
                 let labels: Vec<String> = PRIORITY_ROWS
                     .iter()
@@ -368,7 +493,7 @@ impl TaskCapture {
                         label: labels[i].clone(),
                         bold,
                         hint: Some(PRIORITY_ROWS[i].1.to_owned()),
-                        checked: self.priority == PRIORITY_ROWS[i].0,
+                        checked: mine && self.priority == PRIORITY_ROWS[i].0,
                     })
                     .collect()
             }
@@ -395,13 +520,13 @@ impl TaskCapture {
                     })
                     .collect();
                 let mut rows: Vec<Row> = Vec::new();
-                if query.is_empty() && !self.projects.is_empty() {
+                if query.is_empty() {
                     rows.push(Row {
                         pick: Pick::Project(None),
                         label: "No project".to_owned(),
                         bold: None,
                         hint: None,
-                        checked: false,
+                        checked: mine && self.projects.is_empty(),
                     });
                 }
                 rows.extend(ranked(&labels).into_iter().map(|(i, bold)| {
@@ -410,7 +535,7 @@ impl TaskCapture {
                         label: labels[i].clone(),
                         bold,
                         hint: (self.suggestion.is_some() && self.projects.contains(&ids[i]))
-                            .then(|| "✦ Suggested".to_owned()),
+                            .then(|| "✦ Guessed".to_owned()),
                         checked: self.suggestion.is_none() && self.projects.contains(&ids[i]),
                     }
                 }));
@@ -439,10 +564,7 @@ impl TaskCapture {
             }
             Picker::Due => {
                 let now = today();
-                let mut picks: Vec<Option<DuePreset>> = Vec::new();
-                if self.due.is_some() {
-                    picks.push(None);
-                }
+                let mut picks: Vec<Option<DuePreset>> = vec![None];
                 picks.extend(DuePreset::ALL.map(Some));
                 let labels: Vec<String> = picks
                     .iter()
@@ -455,15 +577,16 @@ impl TaskCapture {
                         label: labels[i].clone(),
                         bold,
                         hint: picks[i].map(|p| p.date(now).format("%a %-d %b").to_string()),
-                        checked: picks[i].is_some_and(|p| self.due == Some(p.date(now))),
+                        checked: mine
+                            && match picks[i] {
+                                Some(p) => self.due == Some(p.date(now)),
+                                None => self.due.is_none(),
+                            },
                     })
                     .collect()
             }
             Picker::Kind => {
-                let mut picks: Vec<Option<WorkKind>> = Vec::new();
-                if self.kind.is_some() {
-                    picks.push(None);
-                }
+                let mut picks: Vec<Option<WorkKind>> = vec![None];
                 picks.extend(WorkKind::ALL.map(Some));
                 let labels: Vec<String> = picks
                     .iter()
@@ -476,7 +599,7 @@ impl TaskCapture {
                         label: labels[i].clone(),
                         bold,
                         hint: None,
-                        checked: picks[i].is_some() && self.kind == picks[i],
+                        checked: mine && self.kind == picks[i],
                     })
                     .collect()
             }
@@ -503,7 +626,33 @@ impl TaskCapture {
             return;
         }
         match pick {
-            Pick::Priority(p) => self.priority = p,
+            Pick::Auto(picker) => {
+                match picker {
+                    Picker::List => self.list = None,
+                    Picker::Priority => self.priority = None,
+                    Picker::Project => {
+                        self.projects.clear();
+                        self.suggestion = None;
+                        self.projects_touched = false;
+                    }
+                    Picker::Tags => self.tags.clear(),
+                    Picker::Due => self.due = None,
+                    Picker::Kind => self.kind = None,
+                }
+                self.touched.remove(&picker);
+                self.close_picker(window, cx);
+                // The word guess comes back for the project.
+                self.title_changed(cx);
+                return;
+            }
+            Pick::List(list) => {
+                self.list = Some(list);
+                self.touched.insert(Picker::List);
+            }
+            Pick::Priority(p) => {
+                self.priority = p;
+                self.touched.insert(Picker::Priority);
+            }
             Pick::Project(None) => {
                 self.projects.clear();
                 self.suggestion = None;
@@ -526,14 +675,21 @@ impl TaskCapture {
                 } else {
                     self.tags.push(tag);
                 }
+                self.touched.insert(Picker::Tags);
                 // Tags stay open for the next one.
                 self.highlight = 0;
                 self.search.update(cx, |s, cx| s.set_value("", window, cx));
                 cx.notify();
                 return;
             }
-            Pick::Due(preset) => self.due = preset.map(|p| p.date(today())),
-            Pick::Kind(kind) => self.kind = kind,
+            Pick::Due(preset) => {
+                self.due = preset.map(|p| p.date(today()));
+                self.touched.insert(Picker::Due);
+            }
+            Pick::Kind(kind) => {
+                self.kind = kind;
+                self.touched.insert(Picker::Kind);
+            }
         }
         self.close_picker(window, cx);
     }
@@ -652,10 +808,21 @@ impl TaskCapture {
         }
         let mut projects = self.projects.clone();
         let mut tags = self.tags.clone();
+        // What the small model fills in: every field Mike hasn't set.
+        let mut auto: Vec<Picker> = Picker::ALL
+            .into_iter()
+            .filter(|p| self.is_auto(*p))
+            .collect();
         if !self.modal {
             match &app.read(cx).tasks.page.filter {
-                Filter::Project(id) => projects.push(id.clone()),
-                Filter::Tag(tag) => tags.push(tag.clone()),
+                Filter::Project(id) => {
+                    projects.push(id.clone());
+                    auto.retain(|p| *p != Picker::Project);
+                }
+                Filter::Tag(tag) => {
+                    tags.push(tag.clone());
+                    auto.retain(|p| *p != Picker::Tags);
+                }
                 _ => {}
             }
         }
@@ -663,13 +830,26 @@ impl TaskCapture {
         // Long text saves straight away with a rough title; the runner
         // writes a better one in the background.
         let task = captured_task(&typed);
-        let mut params =
-            json!({"title":task.title,"list":"Backlog","projectIds":projects,"tags":tags});
+        let list = self.list.clone().unwrap_or_else(|| "Backlog".to_owned());
+        let saved_to = if self.is_auto(Picker::List) {
+            "Saved".to_owned()
+        } else {
+            format!("Saved to {list}")
+        };
+        let mut params = json!({"title":task.title,"list":list,"projectIds":projects,"tags":tags});
         if let Some(details) = task.details {
             params["details"] = json!(details);
         }
+        // An older runner, which ignores autoFields, still gives long text a title.
         if task.auto_title {
             params["autoTitle"] = json!(true);
+        }
+        let mut fields: Vec<&str> = auto.iter().map(|p| p.auto_field()).collect();
+        if task.auto_title {
+            fields.insert(0, "title");
+        }
+        if !fields.is_empty() {
+            params["autoFields"] = json!(fields);
         }
         if let Some(p) = self.priority {
             params["priority"] = json!(p.wire());
@@ -679,6 +859,9 @@ impl TaskCapture {
         }
         if let Some(due) = self.due {
             params["due"] = json!(due.format("%Y-%m-%d").to_string());
+        }
+        if let Some(thread) = &self.thread_id {
+            params["threadId"] = json!(thread);
         }
         let going = crate::call_action(app.read(cx).client.clone(), "tasks.create", params);
         self.saving = true;
@@ -700,14 +883,18 @@ impl TaskCapture {
                                 app.replace_task_if_newer(task.clone());
                                 if !this.modal {
                                     app.tasks.page.collapsed.remove("status:Backlog");
-                                    if !app.tasks.page.filter.matches(&task, app.task_status(&task))
-                                    {
+                                    let pressing = app.task_badge_rules();
+                                    if !app.tasks.page.filter.matches(
+                                        &task,
+                                        app.task_status(&task),
+                                        &pressing,
+                                    ) {
                                         app.tasks.page.filter = Filter::All;
                                     }
                                     app.open_workspace_task(&task.id, window, cx);
                                 }
                             }
-                            app.flash_done("Saved to Backlog", cx);
+                            app.flash_done(&saved_to, cx);
                             cx.notify();
                         });
                         // A second dialog can open above this one during the save.
@@ -722,6 +909,8 @@ impl TaskCapture {
                             this.projects.clear();
                             this.suggestion = None;
                             this.projects_touched = false;
+                            this.touched.clear();
+                            this.list = None;
                             this.tags.clear();
                             this.priority = None;
                             this.due = None;
@@ -741,6 +930,8 @@ impl TaskCapture {
 /// What a menu line does, as its tooltip.
 fn row_tip(row: &Row) -> String {
     match &row.pick {
+        Pick::Auto(_) => "Fill this in from what you wrote, after saving".to_owned(),
+        Pick::List(list) => format!("Move to {list}"),
         Pick::Priority(Some(p)) => format!("Set priority to {}", p.label()),
         Pick::Priority(None) => "Remove the priority".to_owned(),
         Pick::Project(Some(_)) => format!("Toggle {}", row.label),
@@ -754,13 +945,15 @@ fn row_tip(row: &Row) -> String {
     }
 }
 
-/// How a chip is drawn: with something picked, with nothing (dashed and
-/// quiet), or with the box's own suggestion (violet).
+/// How a chip is drawn: with something Mike picked, with nothing he chose
+/// to leave empty (dashed and quiet), on automatic with nothing yet (dashed
+/// blue), or on automatic with the box's own guess (blue).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ChipLook {
     Plain,
     Empty,
-    Suggested,
+    Auto,
+    Guessed,
 }
 
 impl ChipLook {
@@ -773,9 +966,9 @@ impl ChipLook {
     }
 }
 
-/// Violet for what the box suggested itself.
-fn suggested_tint(alpha: f32) -> Hsla {
-    hsla(262. / 360., 0.62, 0.72, alpha)
+/// Blue for what's on automatic.
+fn auto_tint(alpha: f32) -> Hsla {
+    hsla(213. / 360., 0.85, 0.68, alpha)
 }
 
 impl TaskCapture {
@@ -804,10 +997,15 @@ impl TaskCapture {
             .text_size(px(style::size::DETAIL))
             .child(icon)
             .child(div().max_w(px(200.)).truncate().child(label));
-        el = if look == ChipLook::Suggested {
-            el.bg(suggested_tint(0.14))
-                .border_color(suggested_tint(0.55))
-                .text_color(suggested_tint(1.))
+        el = if look == ChipLook::Guessed {
+            el.bg(auto_tint(0.12))
+                .border_color(auto_tint(0.5))
+                .text_color(auto_tint(1.))
+        } else if look == ChipLook::Auto {
+            el.border_dashed()
+                .bg(auto_tint(0.06))
+                .border_color(auto_tint(0.45))
+                .text_color(auto_tint(0.95))
         } else if look == ChipLook::Empty {
             el.border_dashed()
                 .border_color(style::hairline(cx))
@@ -859,16 +1057,31 @@ impl TaskCapture {
         // A 16-point badge clears the next row's text (4 points of inset)
         // when a long project or tag wraps the chips. Holding ⌘ moves nothing.
         let mut row = h_flex().w_full().flex_wrap().gap_x(px(6.)).gap_y(px(12.));
+        // A chip on automatic with nothing in it yet: its name and "auto".
+        let auto_label = |p: Picker| format!("{} · auto", p.name());
+        let look = |p: Picker, empty: bool| {
+            if self.is_auto(p) {
+                ChipLook::Auto
+            } else {
+                ChipLook::empty_if(empty)
+            }
+        };
+
+        let label = if self.is_auto(Picker::List) {
+            auto_label(Picker::List)
+        } else {
+            self.list.clone().unwrap_or_else(|| "Backlog".to_owned())
+        };
         row = row.child(tipped(
             self.chip(
-                None,
+                Some(Picker::List),
                 "task-capture-list",
                 status_icon(Status::Todo, cx),
-                "Backlog".to_owned(),
-                ChipLook::Plain,
+                label,
+                look(Picker::List, false),
                 cx,
             ),
-            "New tasks start in Backlog",
+            "Choose a list",
         ));
         let (icon, label) = match self.priority {
             Some(p) => (
@@ -881,7 +1094,11 @@ impl TaskCapture {
                 crate::icons::symbol("ellipsis")
                     .with_size(px(12.))
                     .text_color(faint),
-                "Priority".to_owned(),
+                if self.is_auto(Picker::Priority) {
+                    auto_label(Picker::Priority)
+                } else {
+                    "No priority".to_owned()
+                },
             ),
         };
         row = row.child(tipped(
@@ -890,22 +1107,28 @@ impl TaskCapture {
                 "task-capture-priority",
                 icon.into_any_element(),
                 label,
-                ChipLook::empty_if(self.priority.is_none()),
+                look(Picker::Priority, self.priority.is_none()),
                 cx,
             ),
             "Set priority",
         ));
         let first = self.projects.first().cloned();
+        let guessed = self.suggestion.is_some() && first.is_some();
         let (icon, label) = match (&first, app.as_ref()) {
             (Some(id), Some(app)) => {
                 let app = app.read(cx);
                 let project = app.project(id);
                 let title = project.map_or_else(|| id.clone(), |p| p.title.clone());
                 let more = self.projects.len().saturating_sub(1);
+                let title = if more > 0 {
+                    format!("{title} +{more}")
+                } else {
+                    title
+                };
                 (
                     crate::projects::project_icon(project, &title, 14., cx),
-                    if more > 0 {
-                        format!("{title} +{more}")
+                    if guessed {
+                        format!("{title} · auto")
                     } else {
                         title
                     },
@@ -916,49 +1139,50 @@ impl TaskCapture {
                     .with_size(px(12.))
                     .text_color(faint)
                     .into_any_element(),
-                "Project".to_owned(),
+                if self.is_auto(Picker::Project) {
+                    auto_label(Picker::Project)
+                } else {
+                    "No project".to_owned()
+                },
             ),
         };
-        let suggested = self.suggestion.is_some() && first.is_some();
         let mut project = self.chip(
             Some(Picker::Project),
             "task-capture-project",
             icon,
             label,
-            if suggested {
-                ChipLook::Suggested
-            } else if first.is_none() {
-                ChipLook::Empty
+            if guessed {
+                ChipLook::Guessed
             } else {
-                ChipLook::Plain
+                look(Picker::Project, first.is_none())
             },
             cx,
         );
-        if suggested {
-            project = project
-                .child(crate::icons::symbol("sparkles").with_size(px(11.)))
-                .child(
-                    tipped(
-                        div()
-                            .id("task-capture-clear-project")
-                            .flex_none()
-                            .rounded(px(4.))
-                            .px(px(2.))
-                            .cursor_pointer()
-                            .child(crate::icons::symbol("xmark").with_size(px(10.))),
-                        "Clear the suggested project",
-                    )
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        cx.stop_propagation();
-                        this.clear_suggestion(cx);
-                    })),
-                );
+        if guessed {
+            project = project.child(
+                tipped(
+                    div()
+                        .id("task-capture-clear-project")
+                        .flex_none()
+                        .rounded(px(4.))
+                        .px(px(2.))
+                        .cursor_pointer()
+                        .child(crate::icons::symbol("xmark").with_size(px(10.))),
+                    "Clear the suggested project",
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.clear_suggestion(cx);
+                })),
+            );
         }
         row = row.child(tipped(project, "Choose projects for this task"));
-        let tags = if self.tags.is_empty() {
-            "Tags".to_owned()
-        } else {
+        let tags = if !self.tags.is_empty() {
             self.tags.join(", ")
+        } else if self.is_auto(Picker::Tags) {
+            auto_label(Picker::Tags)
+        } else {
+            "No tags".to_owned()
         };
         row = row.child(tipped(
             self.chip(
@@ -969,11 +1193,16 @@ impl TaskCapture {
                     .text_color(faint)
                     .into_any_element(),
                 tags,
-                ChipLook::empty_if(self.tags.is_empty()),
+                look(Picker::Tags, self.tags.is_empty()),
                 cx,
             ),
             "Add tags",
         ));
+        let due = match self.due {
+            Some(d) => due_label(d, today()),
+            None if self.is_auto(Picker::Due) => auto_label(Picker::Due),
+            None => "No due date".to_owned(),
+        };
         row = row.child(tipped(
             self.chip(
                 Some(Picker::Due),
@@ -982,16 +1211,18 @@ impl TaskCapture {
                     .with_size(px(12.))
                     .text_color(faint)
                     .into_any_element(),
-                self.due
-                    .map_or_else(|| "Due".to_owned(), |d| due_label(d, today())),
-                ChipLook::empty_if(self.due.is_none()),
+                due,
+                look(Picker::Due, self.due.is_none()),
                 cx,
             ),
             "Set a due date",
         ));
         let (icon, label) = match self.kind {
             Some(k) => (crate::icons::symbol(k.symbol()), k.label().to_owned()),
-            None => (crate::icons::symbol("tag"), "Kind".to_owned()),
+            None if self.is_auto(Picker::Kind) => {
+                (crate::icons::symbol("tag"), auto_label(Picker::Kind))
+            }
+            None => (crate::icons::symbol("tag"), "No kind".to_owned()),
         };
         row.child(tipped(
             self.chip(
@@ -999,7 +1230,7 @@ impl TaskCapture {
                 "task-capture-kind",
                 icon.with_size(px(12.)).text_color(faint).into_any_element(),
                 label,
-                ChipLook::empty_if(self.kind.is_none()),
+                look(Picker::Kind, self.kind.is_none()),
                 cx,
             ),
             "Mark as a feature, bug or chore",
@@ -1109,7 +1340,7 @@ impl TaskCapture {
                             .flex_none()
                             .text_size(px(11.))
                             .text_color(if hint.starts_with('✦') {
-                                suggested_tint(1.)
+                                auto_tint(1.)
                             } else {
                                 look.icon
                             })
@@ -1120,10 +1351,10 @@ impl TaskCapture {
                 Role::MenuItem,
             ));
         }
-        let width = if picker == Picker::Project {
-            300.
-        } else {
-            250.
+        let width = match picker {
+            Picker::Project => 300.,
+            Picker::Due => 510.,
+            _ => 250.,
         };
         let panel = v_flex()
             .id("task-capture-menu")
@@ -1150,7 +1381,24 @@ impl TaskCapture {
                     .border_color(look.separator)
                     .child(Input::new(&self.search).small().appearance(false)),
             )
-            .child(list);
+            .child(if picker == Picker::Due {
+                h_flex()
+                    .items_start()
+                    .gap(px(8.))
+                    .child(list.flex_1().min_w_0())
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(240.))
+                            .pl(px(8.))
+                            .border_l_1()
+                            .border_color(look.separator)
+                            .child(crate::due_calendar::month(&self.due_month)),
+                    )
+                    .into_any_element()
+            } else {
+                list.into_any_element()
+            });
         let _ = window;
         Some(
             deferred(
@@ -1198,7 +1446,7 @@ impl Render for TaskCapture {
                     .hover(move |s| s.bg(primary_hover))
                     .text_size(px(style::size::LABEL))
                     .child(label),
-                "Save to Backlog without starting a thread",
+                "Save without starting a thread",
             )
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.save(window, cx)))
         };
@@ -1299,20 +1547,6 @@ impl Render for TaskCapture {
     }
 }
 
-// Task titles have an 80 UTF-16 unit limit on the runner. The complete
-// suggestion goes into details when it is longer than the editable title.
-fn suggestion_title(text: &str) -> String {
-    let mut units = 0;
-    text.chars()
-        .take_while(|c| {
-            units += c.len_utf16();
-            units <= 80
-        })
-        .collect::<String>()
-        .trim_end()
-        .to_string()
-}
-
 impl Threadbear {
     pub(crate) fn capture_follow_up(
         &mut self,
@@ -1332,15 +1566,6 @@ impl Threadbear {
             .collect();
         let projects = suggested_projects(&projects, None, |id| self.live_project(id), 12);
         self.show_task_capture(text, projects, None, window, cx);
-    }
-
-    /// The task a done card's "Track: " row offers, if the user has added it.
-    pub(crate) fn saved_task_offer(&self, thread_id: &str, row: &str) -> Option<&ProjectTask> {
-        self.tasks.by_project.values().flatten().find(|t| {
-            t.offer
-                .as_ref()
-                .is_some_and(|o| o.thread_id == thread_id && o.text == row)
-        })
     }
 
     /// The open tasks waiting to close with this thread, lowest number
@@ -1413,66 +1638,6 @@ impl Threadbear {
         .detach();
     }
 
-    /// Ticking a done card's "Track: " row: the task goes to Backlog at
-    /// once, in the thread's projects, with no form and no message sent.
-    /// The source thread stays unlinked, as with Save as task. The tick
-    /// shows straight away and comes off again if the runner refuses.
-    pub(crate) fn save_task_offer(&mut self, thread_id: &str, row: &str, cx: &mut Context<Self>) {
-        let key = (thread_id.to_owned(), row.to_owned());
-        let Some(text) = threadbear_core::project_tasks::track_offer(row) else {
-            return;
-        };
-        if !self.task_workspace_on()
-            || self.tasks.offers_saving.contains(&key)
-            || self.saved_task_offer(thread_id, row).is_some()
-        {
-            return;
-        }
-        let Some(thread) = self.threads.get(thread_id).filter(|t| !t.is_remote()) else {
-            return;
-        };
-        let projects: Vec<String> = thread
-            .projects
-            .iter()
-            .flatten()
-            .map(|p| p.id.clone())
-            .collect();
-        let projects = suggested_projects(&projects, None, |id| self.live_project(id), 12);
-        let title = suggestion_title(text);
-        let mut params = json!({
-            "title": title,
-            "list": "Backlog",
-            "projectIds": projects,
-            "offer": {"threadId": thread_id, "text": row},
-        });
-        if title != text {
-            params["details"] = json!(text);
-        }
-        let going = crate::call_action(self.client.clone(), "tasks.create", params);
-        self.tasks.offers_saving.insert(key.clone());
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let result = going.await;
-            this.update(cx, |this, cx| {
-                this.tasks.offers_saving.remove(&key);
-                match result {
-                    Ok(value) => {
-                        if let Ok(task) =
-                            serde_json::from_value::<ProjectTask>(value["task"].clone())
-                        {
-                            this.replace_task_if_newer(task);
-                        }
-                        this.flash_done("Added to Backlog", cx);
-                    }
-                    Err(error) => this.show_error(error.message, cx),
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
     /// ⌘N's task: the open thread's projects, else the Tasks filter's.
     pub(crate) fn open_task_capture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let thread_projects: Vec<String> = self
@@ -1506,6 +1671,31 @@ impl Threadbear {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.show_task_capture_linked(text, projects, why, None, window, cx);
+    }
+
+    /// New task for a thread (its row's Track as Task…), linked to it on save.
+    pub(crate) fn show_task_capture_for_thread(
+        &mut self,
+        text: &str,
+        projects: Vec<String>,
+        thread_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let projects = suggested_projects(&projects, None, |id| self.live_project(id), 12);
+        self.show_task_capture_linked(text, projects, None, Some(thread_id), window, cx);
+    }
+
+    fn show_task_capture_linked(
+        &mut self,
+        text: &str,
+        projects: Vec<String>,
+        why: Option<&'static str>,
+        thread_id: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.task_workspace_on() || window.has_active_dialog(cx) {
             return;
         }
@@ -1513,6 +1703,7 @@ impl Threadbear {
         let view = cx.new(|cx| {
             let mut form = TaskCapture::new(app, true, window, cx);
             form.prefill(text, projects, why, window, cx);
+            form.thread_id = thread_id;
             form
         });
         let body = view.read(cx).body.clone();
@@ -1557,17 +1748,5 @@ impl Threadbear {
             body.update(cx, |s, cx| s.focus(window, cx));
             crate::web_panels::keyboard_to_app(window);
         });
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::suggestion_title;
-
-    #[test]
-    fn a_long_follow_up_respects_the_runner_title_limit() {
-        let prefix = "a".repeat(79);
-        assert_eq!(suggestion_title(&format!("{prefix}🌱 next")), prefix);
-        assert_eq!(suggestion_title("Research 🌱"), "Research 🌱");
     }
 }

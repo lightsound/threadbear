@@ -260,11 +260,17 @@ looks again a few seconds after a project is made or its folders change,
 and every hour at all of them, copying again when the file has changed or
 a better one has turned up. A project with no picture gets an SF Symbol:
 one small-model call (feature `projects`, in the budget, not while paused,
-never for a private folder) choosing from a fixed list. One Mike or an
-agent chose (`projects.setIcon`, `update_project`'s `icon`) is never
-swapped for another by the librarian, but a chosen picture is copied
-again on the hourly look when its file changes (still theirs), and keeps
-its last copy if the file goes.
+never for a private folder) choosing from a fixed list. One Mike chose
+(`projects.setIcon`) is never swapped for another by the librarian, but
+a chosen picture is copied again on the hourly look when its file
+changes (still his), and keeps its last copy if the file goes. One an
+agent chose (`update_project`'s `icon`) is the same until the repo gets
+a new icon of its own: the first look after the choice notes the best
+picture the folders have then (`repoBest`, kept in the runner), and a
+different one later, or that one changed, sends the project back to
+automatic and the librarian puts it in. So a picture made for a project
+with none gives way to the app icon it gets later, while a choice made
+over a picture the repo already had stays (Mike, 18 Dec 2026).
 
 **No fix threads.** From 30 Oct to 2 Nov 2026 a look could start a thread
 to fix a problem Mike mentioned with his tools. It was removed before going
@@ -388,16 +394,51 @@ doesn't repeat a review within 7 days unless the task changes.
 | Method | Params | Reply |
 | --- | --- | --- |
 | `tasks.list` | `{ projectId? }` | `{ tasks: ProjectTask[], on: boolean }` |
-| `tasks.create` | `{ projectId, title, type?, state?, owner?, parentId?, details?, options?, due?, list?, priority?, kind?, links?, threadId?, autoTitle? }` | `{ task }` |
+| `tasks.create` | `{ projectId, title, type?, state?, owner?, parentId?, details?, options?, due?, list?, priority?, kind?, links?, threadId?, autoTitle?, autoFields? }` | `{ task }` |
 | `tasks.update` | `{ taskId, rev?, title?, type?, state?, owner?, parentId?, details?, answer?, options?, due?, list?, priority?, kind?, links?, addThread?, beforeId? }` | `{ task }` |
 | `tasks.delete` | `{ taskId }` | `{ deleted: string[] }` |
 
-`autoTitle: true` (the New task box, for anything longer than a short line)
-says `title` is a rough one and `details` is everything typed: after
-answering, the runner asks the small model for a short title from the
-details (`task-titles.ts`, feature `task-titles`) and sets it with `by:
-"librarian"`, unless the title changed meanwhile. No pool, no room or a
-private folder leaves the rough title. An older runner ignores the flag.
+`autoFields` (the New task box) lists the fields Mike left on automatic,
+from `title`, `list`, `priority`, `projects`, `tags`, `due` and `kind`;
+`autoTitle: true` is the older way to say `title` alone. `title` in it
+says `title` is a rough one and `details` is everything typed. After
+answering, the runner asks Opus once (`task-autofill.ts`, feature
+`task-titles`, `strong`) for those fields from the details (or the title,
+for a short line), with today's date, the live projects and the tags in
+use, each with up to three titles of the tasks that have it most
+recently (none from a private folder's project), so a tag that says when
+or where rather than what ("weekend") goes on tasks like those it's on.
+It sets the ones the words give a reason for with `by:
+"librarian"`: a list only Up next or Ideas, a due date not in the past,
+projects it knows, at most three short tags. A field changed meanwhile
+stays. No pool, no room, an unreadable answer or a private folder leaves
+the task as saved. An older runner ignores `autoFields`.
+
+The phone's New task box asks the same through Convex (`phone:createTask`'s
+`autoFields`, API 153, below): the row carries them as `autoFill`
+(`sync:projectTasks` gives it), and the runner that hears one, saved in the
+last 7 days (the Mac may have slept since) and not filled before, fills it
+by the same path as `tasks.create`: `autoFilling` until the model answers,
+then `autoFilled`. It keeps `autoFill` off its own copy, so its next write
+drops it from the row; when the model changes nothing, it writes the row
+back as it is once the model has answered, so the row stops asking.
+`tasks.json` keeps the ids it has filled (`autoFillHeard`, for 7 days), so a
+restart, a later snapshot or an older runner writing the row back as it
+heard it doesn't fill one twice. An older runner leaves `autoFill` alone,
+and `sync:putProjectTasks` takes it back from one.
+
+Until the model answers (or gives up after 90 s), each task the runner
+sends also carries `autoFilling`, the fields it's still filling in
+(`title` only for long text), from the create reply and the first
+`tasks.updated` on; a field someone changes meanwhile drops out of it. Kept
+in memory on this runner only. The Mac app draws those fields as pulsing
+grey bars, the row with a turning arc for its status and a grey italic
+title while a better one is coming.
+
+Each task the runner sends carries `autoFilled`, the fields the model
+filled (and `projects` at once when one was sent to be checked), kept in
+`tasks.json` on this runner only. A field leaves it when anyone else
+changes it; the app shows "auto" beside those.
 
 `tasks.delete` removes a task for good, with its subtasks, comments and
 history, and answers every id it removed. Only the user's app calls it (the
@@ -421,9 +462,27 @@ rev, state: "todo" | "done" }` ticks one off or opens it again, from the
 `rev` the app showed: it answers `{ rev }`, or `null` when the task changed
 meanwhile (the app shows the newer one). The runner follows the table and
 takes the change. `phone:createTask { token, runnerId, projectId, title,
-type?, parentId? }` (API 126) adds one as Mike's (`by: "you"`), at the end of
+type?, parentId?, details?, threadId? }` (API 126) adds one as Mike's (`by: "you"`), at the end of
 its list or its parent's, numbered after the project's highest; a runner
-adding one at the same moment can give the same number. A sign-in may add 30
+adding one at the same moment can give the same number. Since API 147 it
+also takes `details` (up to 2,000 characters, blank is none) and `threadId`,
+the thread it was saved from: that thread must be on `runnerId`, or it's
+refused (`notFound`). Since API 153 it takes the New task box's fields too,
+only on a capture (`projectIds` or `tags` given, or `unfiled`; otherwise
+`badArgs`): `autoFields` (any of `title`, `list`, `priority`, `projects`,
+`tags`, `due`, `kind`, repeats dropped, anything else `badArgs`), kept on
+the row as `autoFill` for the runner's model (above), and the ones picked by
+hand, `list` (blank is Backlog, up to 40 characters), `priority` (`urgent`,
+`high`, `medium`, `low`), `due` (a real day as `YYYY-MM-DD`) and `kind`
+(`feature`, `bug`, `chore`). For long text the phone sends all of it as
+`details`, a title cut to 80 characters and `title` in `autoFields`; a short
+line gets no new title, as on the Mac. A phone sends them only to a backend
+of 153 or later. It goes on the created activity as its `threadId` (the
+task's history links back to it), not in `threadIds`, as the desktop's Save
+as task leaves it (task-workspace.md, "Follow-up suggestions"): a linked
+thread's work would show the task as doing. The Done card's Save as task on
+the iPhone and the website sends both, and only to a backend of 147 or
+later; the runner takes `details` with the rest of the row. A sign-in may add 30
 every ten minutes and 200 a day, and the deployment takes 60 and 400 in all
 (`TASK_ADD_LIMITS` in `convex/phone.ts`); past one it throws `rateLimited`,
 "Too many tasks added for now. Try again in N minutes" (or hours). A runner
@@ -433,6 +492,30 @@ them made by a job after its first add (`phone:countTasksOf`). A refused add
 writes nothing, and anything refused is refused before the project's tasks
 are read. On the iPhone the list is a sheet: tap the project in a
 thread's title, or a project under Projects in the Inbox's top bar.
+
+### Adding tasks from a shortcut
+
+`POST /tasks/add` on the deployment's `.convex.site` adds a task from one of
+Mike's own shortcuts (an iPhone Shortcut, a script) while every Mac sleeps,
+with a key that can add tasks and nothing else (`convex/taskCapture.ts`). A
+phone token would work, but it reads every thread and runs out within a
+year. Send `Authorization: Bearer <key>` and JSON `{ title, details? }`; it
+answers `{ number, title, text }` (`text` is "Added #N: title", for the
+shortcut to show) or `{ error }` with 401 for a bad key, 400 for a bad
+title or details (text only, checked as `phone:createTask` checks them),
+413 past 8 KB, 429 past the limits, and a bare 500 for anything else. Other
+fields are ignored. A title past 80 characters (a dictated one) becomes
+its first words and an ellipsis, with the whole of it at the top of the
+details, as the New task box does. The task is unfiled, in Backlog, as Mike's (`by:
+"you"`), and the runner takes it as it takes a phone's. The key counts
+against limits of its own the size of a sign-in's (keyed by the start of
+its hash, so a new key starts afresh), and the deployment's
+`TASK_ADD_LIMITS` beside the phones'.
+
+It's off unless the deployment has both `TASK_CAPTURE_RUNNER` (the
+runner's id) and `TASK_CAPTURE_KEY_SHA256` (the key's SHA-256 in hex). Only
+the hash is kept there; setting a new one turns the old key off at once.
+Tasks has to be on for that runner, or every add is refused.
 
 Agents get two tools: `list_tasks` (a project's tasks, open ones nested,
 done ones with `all`) and `update_tasks` (`add` and `edit` lists in one

@@ -3,12 +3,22 @@ import assert from 'node:assert/strict';
 import { sleep } from '../support/driver.ts';
 import type { ThreadbearWorld } from '../support/world.ts';
 
-When('a reply with two separate screenshots streams in', async function (this: ThreadbearWorld) {
+async function streamScreenshots(world: ThreadbearWorld, between: string) {
   const media = new URL('../../mock-runner/fixtures/demo-upload-resume/media/', import.meta.url);
-  const text = `![Progress](${media}progress-after.png)\n\n![Timings](${media}upload-times.png)`;
-  const threadId = (await this.app.dump()).selection?.id;
-  await this.app.do({ cmd: 'mock', method: 'stream', params: { threadId, text, hz: 60 } });
-  await this.until('the finished reply', d => d.transcript.rows.some(r => r.kind === 'footer' && r.turn === 'turn_stream'));
+  const text = `![Progress](${media}progress-after.png)${between}![Timings](${media}upload-times.png)`;
+  const threadId = (await world.app.dump()).selection?.id;
+  await world.app.do({ cmd: 'mock', method: 'stream', params: { threadId, text, hz: 60 } });
+  await world.until('the finished reply', d => d.transcript.rows.some(r => r.kind === 'footer' && r.turn === 'turn_stream'));
+}
+
+When('a reply with two separate screenshots streams in', async function (this: ThreadbearWorld) {
+  await streamScreenshots(this, '\n\n');
+});
+
+// One newline makes them one Markdown paragraph, which used to draw them at
+// the height of a line of text.
+When('a reply with two screenshots on back-to-back lines streams in', async function (this: ThreadbearWorld) {
+  await streamScreenshots(this, '\n');
 });
 
 When('I click the second screenshot in the reply', async function (this: ThreadbearWorld) {

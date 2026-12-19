@@ -189,8 +189,6 @@ Before(async function (this: ThreadbearWorld, { pickle }) {
   else delete process.env.TB_MOCK_RECIPES;
   if (pickle.tags.some((t) => t.name === '@composer.svgpreviews')) process.env.TB_MOCK_SVG_PREVIEWS = '1';
   else delete process.env.TB_MOCK_SVG_PREVIEWS;
-  if (pickle.tags.some((t) => t.name === '@composer.sendfastonce')) process.env.TB_MOCK_SEND_FAST = '1';
-  else delete process.env.TB_MOCK_SEND_FAST;
   // The Live pages list: seeds the mock's made-up pages (@live-pages), or
   // answers `{ on: false, pages: [] }` as a box runner does (@live-pages-off).
   if (pickle.tags.some((t) => t.name === '@live-pages')) process.env.TB_MOCK_PAGES_LIST = '1';
@@ -222,6 +220,11 @@ Before(async function (this: ThreadbearWorld, { pickle }) {
   else delete process.env.TB_MOCK_ASK;
   if (pickle.tags.some((t) => t.name === '@slow-ask')) process.env.TB_MOCK_ASK_MS = '2500';
   else delete process.env.TB_MOCK_ASK_MS;
+  // Made-up Chrome windows for a web link's "Open in Chrome" submenu,
+  // front to back, as "profile: title" (reply-links.feature).
+  if (pickle.tags.some((t) => t.name === '@chrome-windows')) {
+    process.env.THREADBEAR_TEST_CHROME_WINDOWS = 'Alex: PR #12 · alex/app | Work: Studio | Alex: Slack';
+  } else delete process.env.THREADBEAR_TEST_CHROME_WINDOWS;
   // A stand-in BrowserBear, its folder handed to the app. Without the tag the
   // app has none: a scripted app never reaches the real one.
   if (pickle.tags.some((t) => t.name === '@browserbear')) {

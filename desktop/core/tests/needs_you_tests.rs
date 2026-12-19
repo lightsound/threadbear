@@ -470,6 +470,13 @@ fn testLooseEndsComeOnTheSummary() {
             "4 commits it made in convex-native-v7 aren't pushed".to_owned()
         ])
     );
+    // The row's debug text names it under the label the card draws, which
+    // the nightly parity check looks for in the dump (18 Dec: the Mac drew
+    // "Still open" and the dump said "loose ends").
+    assert_eq!(
+        RowDebug::text(model.row("ak:1").unwrap()),
+        "open, nothing needed, Still open: 4 commits it made in convex-native-v7 aren't pushed"
+    );
     // A summary without it (a turn running, the experiment off) takes it away.
     let bare: threadbear_core::inbox::ThreadSummary =
         serde_json::from_value(json!({"id": "t", "status": "idle"})).expect("summary");

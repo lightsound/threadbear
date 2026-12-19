@@ -93,7 +93,7 @@ impl Composer {
                     index,
                     label,
                     pick,
-                    action: threadbear_core::sidebar::preview_plain(&the_ask.action),
+                    action: threadbear_core::sidebar::preview_plain(the_ask.preview_words()),
                     numbered,
                 })
             })

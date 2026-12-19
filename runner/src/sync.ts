@@ -40,8 +40,10 @@ import { extForMediaType, MAX_PHONE_VIDEO_BYTES, readVideoInfo, sniffImage, type
 import { makeFunctionReference } from 'convex/server';
 import type { Clock, TimerHandle } from './clock.ts';
 import type { Logger } from './log.ts';
+import type { AddTextAnswer, DropAnswer, ArchiveTextBackend, TextThreadAnswer } from './archive-upload.ts';
+import type { ArchiveLimits } from './archive-limits.ts';
 import { agentsStillWorking, ARCHIVE_VERDICTS, ErrorCode, isEffortLevel, isPermissionMode, isProvider, remoteCreateModeOf, sentByAgent } from './protocol.ts';
-import type { AskViews } from './rule-cards.ts';
+import { askRuleOf, literal, unliteral, type AskViews } from './rule-cards.ts';
 import type { Account, ArchiveVerdict, ApprovalDecision, ApprovalOption, AskAnswer, DesignReview, EffortLevel, ReviewDraft, ImageRef, LabReviewLedger, OpenAsk, PermissionMode, PersistedEvent, Pool, Project, Provider, Question, ReplyButton, Schedule, ThreadStartedBy, ThreadSummary } from './protocol.ts';
 import { REMOTE_ALLOW_REFUSED, remoteAllowRefused, remoteCardShowsAll, summaryField } from './tools.ts';
 import type { Notification } from './runner.ts';
@@ -66,6 +68,7 @@ import { withNetworkCause } from './network-cause.ts';
 import { credentialUrlProblem } from './secure-url.ts';
 import type { FailedRunner, RemoteFailure, UpdateFailure } from './fix-update.ts';
 import { atomicWriteFileSync } from './fsutil.ts';
+import { noteCard, type NoteCard } from './note-card.ts';
 // How soon what the backend left out of a closed thread id goes again.
 const CLOSED_RETRY_MS = 30_000;
 // A `call` for files.list answers with at most this many entries (the backend keeps it a day).
@@ -203,9 +206,32 @@ const SPEND_LIMIT_API_VERSION = 139;
 // API 144: the main Mac says which runners get its memory
 // (memory-sync.ts MEMORY_ACCESS_API_VERSION, memory-access.ts).
 // API 145: thread rows carry `doneTasks`, the done card's Tasks strip, and
-// phone:update takes trackOffer and taskClosing (DONE_TASKS_API_VERSION).
+// phone:update takes taskClosing (DONE_TASKS_API_VERSION; its trackOffer is
+// refused since offers were retired, 18 Dec 2026).
 // API 146: sync:deleteProjectTasks, a task deleted for good (tasks.delete).
-export const BACKEND_API_VERSION = 146;
+// API 147: phone:createTask takes details and threadId (Save as task on the phone and web).
+// API 148: the heartbeat's `taskBadge` (task-badge.ts), the Tasks count for the phone and web.
+// API 149: a note row carries `noteCard`, what its pill shows (note-card.ts).
+// API 150: an open card's asks carry `rule`, a rule card's change in parts.
+// API 151: the archive's text files (convex/archive.ts, ARCHIVE_TEXT_API_VERSION).
+// API 152: the archive's text limit, re-sends and kept marks (ARCHIVE_LIMITS_API_VERSION).
+// API 153: phone:createTask's autoFields, kept on the row as `autoFill` for
+// this runner's model to fill in (project-tasks-store.ts heard).
+export const BACKEND_API_VERSION = 153;
+// From this one the backend takes the archive's text files (archive:textUploadUrl,
+// the /archive/upload route, archive:addText; archive-upload.ts). Older, nothing uploads.
+const ARCHIVE_TEXT_API_VERSION = 151;
+// API 152: the archive's limits (archive:setLimits, textLimits), its usage
+// alone (textUsage), and a re-send's ticket and a file's size
+// (textUploadUrl `resend`, `bytes`) and a drop that keeps the thread's
+// mark (dropText `keep`). Sent only to a backend of 152 or later, which an
+// older one would refuse as arguments it doesn't know.
+const ARCHIVE_LIMITS_API_VERSION = 152;
+const TASK_BADGE_API_VERSION = 148;
+// From this one a note row (role "note") carries `noteCard`, so the phones
+// and the website draw its pill as the Mac does; before it the validator
+// refuses the field, and they draw a plain pill from the words.
+export const NOTE_CARD_API_VERSION = 149;
 export const TASK_WORKSPACE_API_VERSION = 141;
 export const TASK_DELETE_API_VERSION = 146;
 export const ARTIFACT_LIST_API_VERSION = 137;
@@ -364,6 +390,11 @@ const ASKS_API_VERSION = 14;
 // does), so the relay's card on a Mac draws them; an older backend's
 // validator doesn't know the field, so it gets the asks without.
 export const OPTION_NOTES_API_VERSION = 61;
+// From this one an ask keeps its `rule` (a rule card's change in parts,
+// rule-cards.ts), so another Mac draws the change in a block; an older
+// backend's validator doesn't know the field, so it gets the asks without,
+// and their words say the same.
+export const ASK_RULE_API_VERSION = 150;
 // From this backend version a project's picture goes up to file storage
 // (sync:iconUploadUrl, sync:setProjectIcon); an older backend gets the
 // project without it and the phone shows its symbol or first letter.
@@ -765,12 +796,12 @@ export type ThreadDoc = {
 // An open ask as the phone sees it (convex/schema.ts): no `where`, which the
 // paragraph already says, and only links the phone can open (web pages,
 // thread: and review:), as a file on the Mac can't be opened from there.
-export type PhoneAsk = { action: string; why?: string; reply?: string; options?: string[]; optionNotes?: string[]; suggested?: number; links?: { title: string; url: string }[]; ticked?: boolean };
+export type PhoneAsk = { action: string; why?: string; reply?: string; options?: string[]; optionNotes?: string[]; rule?: { title: string; remove?: string[]; add?: string[] }; suggested?: number; links?: { title: string; url: string }[]; ticked?: boolean };
 
 // A text message, or one line for a tool call (role "tool", since backend
 // API 2): what the phone and the website show of a thread.
 type WokeByDoc = { kind: string; description: string };
-export type MessageDoc = { threadId: string; seq: number; role: 'user' | 'assistant' | 'tool' | 'note'; text: string; origin?: string; toolKind?: string; summary?: true; plan?: true; planDecision?: 'go' | 'revise'; turn?: string; wokeBy?: WokeByDoc[]; buttons?: MessageButton[]; pictures?: number; answers?: AskAnswer[]; wakeReason?: string; at: string; pagedAt?: number };
+export type MessageDoc = { threadId: string; seq: number; role: 'user' | 'assistant' | 'tool' | 'note'; text: string; origin?: string; toolKind?: string; summary?: true; plan?: true; planDecision?: 'go' | 'revise'; turn?: string; wokeBy?: WokeByDoc[]; buttons?: MessageButton[]; pictures?: number; answers?: AskAnswer[]; wakeReason?: string; noteCard?: NoteCard; at: string; pagedAt?: number };
 // A reply button as a message row carries it (API 59): enough to draw it
 // and say where it goes, never its brief or message, which stay on the Mac.
 // target: the new thread's folder name, or the title of the thread it messages.
@@ -1008,15 +1039,16 @@ export type SyncDeps = {
   // This machine's figures (runner-stats.ts). Absent in tests, which report none.
   sample?: () => Promise<MachineStats>;
   taskWorkspace?: () => boolean;
+  // The Tasks badge's count and tone, or nothing pressing (task-badge.ts).
+  taskBadge?: () => { count: number; tone: 'amber' | 'red' } | undefined;
   // The done card's Tasks strip (project-tasks-store.ts doneTasks), and what
   // a tick on it from the phone or the website does there: the same as the
   // Mac's (docs/protocol/task-workspace.md, "On the phone and the website").
   doneTasks?: {
-    shown(threadId: string, next: readonly string[], pickOne: boolean): DoneTasks | undefined;
+    shown(threadId: string): DoneTasks | undefined;
     threads(): Set<string>;
     // Tasks switched on: a change sends every open done card again.
     on?(): boolean;
-    track(threadId: string, row: string): void;
     setClosing(threadId: string, taskId: string, on: boolean): void;
   };
   // This Mac's own screen (screen.ts), for the heartbeat; undefined where
@@ -1390,7 +1422,9 @@ export function toThreadDoc(t: ThreadSummary, runnerId: string, now: number, pen
   // "off" goes up too, so Mike's own page for the link can offer Share again.
   if (t.share) doc.share = { access: t.share.access, slug: t.share.slug };
   if (t.asks?.length && t.asksSeq !== undefined) {
-    doc.asks = t.asks.map(toPhoneAsk);
+    // A rule card's words scrubbed as the rule they hold (ruleAskSent), here
+    // while the ask still says it's one: an older backend's row loses `rule`.
+    doc.asks = t.asks.map((a) => toPhoneAsk(scrub ? ruleAskSent(a, scrub) : a));
     doc.asksSeq = t.asksSeq;
   }
   if (next?.length) {
@@ -1410,7 +1444,7 @@ export function toThreadDoc(t: ThreadSummary, runnerId: string, now: number, pen
     doc.looseEnds = t.looseEnds.ends.map((e) => ({ kind: e.kind, text: e.text, ...(e.threadId ? { threadId: e.threadId } : {}), ...(e.at ? { at: e.at } : {}) }));
   }
   // The done card's Tasks strip, on the same card as the loose ends.
-  if (doneTasks && t.status === 'idle' && t.needs === 'nothing' && !t.archivedAt) doc.doneTasks = { closes: doneTasks.closes.map((c) => ({ ...c })), offers: doneTasks.offers.map((o) => ({ ...o })) };
+  if (doneTasks && t.status === 'idle' && t.needs === 'nothing' && !t.archivedAt) doc.doneTasks = { closes: doneTasks.closes.map((c) => ({ ...c })) };
   // Another lab's review of the last turn, for another Mac (the relay draws
   // it on that turn's end, as this runner's own Mac does), scrubbed as a
   // reply is: a finding can quote the code it's about.
@@ -1513,13 +1547,13 @@ export const THREAD_DOC_SHAPE = {
   },
   earliestSeq: 1,
   share: { access: 1, slug: 1 },
-  asks: [{ action: 1, why: 1, reply: 1, options: 1, optionNotes: 1, suggested: 1, links: [{ title: 1, url: 1 }], ticked: 1 }],
+  asks: [{ action: 1, why: 1, reply: 1, options: 1, optionNotes: 1, rule: { title: 1, remove: 1, add: 1 }, suggested: 1, links: [{ title: 1, url: 1 }], ticked: 1 }],
   asksSeq: 1,
   next: 1,
   nextPick: 1,
   nextSuggested: 1,
   looseEnds: [{ kind: 1, text: 1, threadId: 1, at: 1 }],
-  doneTasks: { closes: [{ taskId: 1, number: 1, title: 1, on: 1 }], offers: [{ text: 1, number: 1 }] },
+  doneTasks: { closes: [{ taskId: 1, number: 1, title: 1, on: 1 }] },
   review: {
     reviewer: 1,
     independent: 1,
@@ -1594,7 +1628,10 @@ function threadSchemaFor(v: number, archived: boolean): { sid: string; shape: Fi
     delete out.nextPick;
     delete out.nextSuggested;
   } else if (v < OPTION_NOTES_API_VERSION) {
-    const { optionNotes: _notes, ...ask } = THREAD_DOC_SHAPE.asks[0];
+    const { optionNotes: _notes, rule: _rule, ...ask } = THREAD_DOC_SHAPE.asks[0];
+    out.asks = [ask];
+  } else if (v < ASK_RULE_API_VERSION) {
+    const { rule: _rule, ...ask } = THREAD_DOC_SHAPE.asks[0];
     out.asks = [ask];
   }
   const pa: Record<string, FieldShape> = { ...THREAD_DOC_SHAPE.pendingApproval };
@@ -1639,6 +1676,9 @@ export function toPhoneAsk(a: OpenAsk): PhoneAsk {
     if (a.optionNotes?.length === a.options.length && a.optionNotes.some(Boolean)) out.optionNotes = a.optionNotes;
     if (a.suggested !== undefined) out.suggested = a.suggested;
   }
+  // A rule card's change in parts, as the runner made it (rule-cards.ts).
+  const rule = a.rule === undefined ? undefined : askRuleOf(a.rule);
+  if (rule) out.rule = rule;
   // Web pages, thread:<id> (another thread, which the phone and the web open
   // in place) and review:<id> (this thread's show_options review, which the
   // phone opens in its Reviews sheet); a file only opens on the Mac.
@@ -1646,6 +1686,28 @@ export function toPhoneAsk(a: OpenAsk): PhoneAsk {
   if (links?.length) out.links = links.map((l) => ({ title: l.title, url: l.url }));
   if (a.ticked) out.ticked = true;
   return out;
+}
+
+/**
+ * A rule card's ask as the backend gets it. Its words hold the rule with
+ * Markdown's characters escaped (rule-cards.ts literal), which can split a
+ * value the scrubbing would know (`ghp\_...`), so they're scrubbed as the
+ * plain text they stand for and escaped again when that changes them.
+ */
+export function ruleAskSent<A extends { action: string; rule?: unknown }>(a: A, scrub: (text: string) => string): A {
+  if (!a.rule) return a;
+  const action = throughEscapes(a.action, scrub);
+  return action === a.action ? a : { ...a, action };
+}
+
+// Words that may hold Markdown's characters escaped, scrubbed as what they
+// read as: as they are when that hides nothing, else the scrubbed reading,
+// escaped again.
+function throughEscapes(text: string, scrub: (text: string) => string): string {
+  const plain = unliteral(text);
+  if (plain === text) return text;
+  const safe = scrub(plain);
+  return safe === plain ? text : literal(safe);
 }
 
 // A phone send's `answers`, kept only when well formed.
@@ -1669,7 +1731,7 @@ export function forBackend(d: ThreadDoc, v: number, now: number): ThreadDoc {
   const asks = d.asks !== undefined || d.asksSeq !== undefined || d.next !== undefined;
   const sections = d.needs !== undefined || d.pendingReviews !== undefined || d.waitingForRoom !== undefined;
   const mobilePicker = d.poolId !== undefined || d.modelInUse !== undefined || d.effort !== undefined || d.effortInUse !== undefined;
-  if ((v >= MOBILE_PICKER_API_VERSION || !mobilePicker) && (v >= NEXT_PICK_API_VERSION || (!d.nextPick && d.nextSuggested === undefined)) && (v >= SHARE_API_VERSION || !d.share) && (v >= WOKE_API_VERSION || !d.woke) && (v >= ASKS_API_VERSION || !asks) && (v >= OPTION_NOTES_API_VERSION || !d.asks?.some((a) => a.optionNotes)) && (v >= LOOSE_ENDS_API_VERSION || !d.looseEnds) && (v >= DONE_TASKS_API_VERSION || !d.doneTasks) && (v >= RELAY_CARDS_API_VERSION || (!d.review && !d.cardTurn)) && (v >= SECTIONS_API_VERSION || !sections) && (v >= STARTED_BY_API_VERSION || !d.startedBy) && (v >= STARS_API_VERSION || !d.starredAt) && (v >= LINKS_API_VERSION || !d.links) && (v >= ASKED_API_VERSION || !d.asked) && (v >= KEYWORDS_API_VERSION || !d.keywords) && (v >= WAKE_NOTE_API_VERSION || !d.wakeNote) && (v >= NETWORK_WAIT_API_VERSION || !d.waitingForNetwork) && (v >= WAIT_STATE_API_VERSION || !d.waitState) && (v >= SECRETS_API_VERSION || d.pendingApproval?.kind !== 'secret') && (v >= RELAY_API_VERSION || d.pendingApproval?.seq === undefined) && (v >= PLAN_API_VERSION || d.pendingApproval?.kind !== 'approval' || d.pendingApproval.planSeq === undefined) && (v >= APPROVAL_REASON_API_VERSION || d.pendingApproval?.kind !== 'approval' || d.pendingApproval.reason === undefined)) return d;
+  if ((v >= MOBILE_PICKER_API_VERSION || !mobilePicker) && (v >= NEXT_PICK_API_VERSION || (!d.nextPick && d.nextSuggested === undefined)) && (v >= SHARE_API_VERSION || !d.share) && (v >= WOKE_API_VERSION || !d.woke) && (v >= ASKS_API_VERSION || !asks) && (v >= OPTION_NOTES_API_VERSION || !d.asks?.some((a) => a.optionNotes)) && (v >= ASK_RULE_API_VERSION || !d.asks?.some((a) => a.rule)) && (v >= LOOSE_ENDS_API_VERSION || !d.looseEnds) && (v >= DONE_TASKS_API_VERSION || !d.doneTasks) && (v >= RELAY_CARDS_API_VERSION || (!d.review && !d.cardTurn)) && (v >= SECTIONS_API_VERSION || !sections) && (v >= STARTED_BY_API_VERSION || !d.startedBy) && (v >= STARS_API_VERSION || !d.starredAt) && (v >= LINKS_API_VERSION || !d.links) && (v >= ASKED_API_VERSION || !d.asked) && (v >= KEYWORDS_API_VERSION || !d.keywords) && (v >= WAKE_NOTE_API_VERSION || !d.wakeNote) && (v >= NETWORK_WAIT_API_VERSION || !d.waitingForNetwork) && (v >= WAIT_STATE_API_VERSION || !d.waitState) && (v >= SECRETS_API_VERSION || d.pendingApproval?.kind !== 'secret') && (v >= RELAY_API_VERSION || d.pendingApproval?.seq === undefined) && (v >= PLAN_API_VERSION || d.pendingApproval?.kind !== 'approval' || d.pendingApproval.planSeq === undefined) && (v >= APPROVAL_REASON_API_VERSION || d.pendingApproval?.kind !== 'approval' || d.pendingApproval.reason === undefined)) return d;
   const out = { ...d };
   if (v < MOBILE_PICKER_API_VERSION) {
     delete out.poolId;
@@ -1725,6 +1787,9 @@ export function forBackend(d: ThreadDoc, v: number, now: number): ThreadDoc {
   if (v < OPTION_NOTES_API_VERSION && out.asks?.some((a) => a.optionNotes)) {
     out.asks = out.asks.map(({ optionNotes: _notes, ...a }) => a);
   }
+  if (v < ASK_RULE_API_VERSION && out.asks?.some((a) => a.rule)) {
+    out.asks = out.asks.map(({ rule: _rule, ...a }) => a);
+  }
   if (v < ASKS_API_VERSION) {
     delete out.asks;
     delete out.asksSeq;
@@ -1752,7 +1817,7 @@ export function toMessageDoc(threadId: string, e: PersistedEvent, scrub: (text: 
   // error, even if the provider uses the same words.
   if (e.type === 'error' && e.loginNotice) {
     const text = scrub(e.loginNotice).trim().slice(0, NOTE_CHARS);
-    return text ? { threadId, seq: e.seq, role: 'note', text, ...turn, at: e.ts } : undefined;
+    return text ? { threadId, seq: e.seq, role: 'note', text, noteCard: noteCard(text), ...turn, at: e.ts } : undefined;
   }
   // A login's note (the thread moved to another login, or waits for room),
   // or an early Stop saving a message: without it a thread on the Pixel that changed login
@@ -1767,7 +1832,7 @@ export function toMessageDoc(threadId: string, e: PersistedEvent, scrub: (text: 
     // And that an ask was ticked off the card as handled in another thread
     // (elsewhere, cross-thread.ts): the card changes there too, so why does.
     const text = e.login || e.folder || e.savedMessage || e.boxLost || e.outside || e.elsewhere || isPlaceNote(e.text) ? scrub(e.text).trim().slice(0, NOTE_CHARS) : '';
-    return text ? { threadId, seq: e.seq, role: 'note', text, ...turn, at: e.ts } : undefined;
+    return text ? { threadId, seq: e.seq, role: 'note', text, noteCard: noteCard(text), ...turn, at: e.ts } : undefined;
   }
   if (e.type === 'plan.proposed') {
     // The plan in full (up to PLAN_CHARS), scrubbed as a reply is, so the
@@ -1777,7 +1842,12 @@ export function toMessageDoc(threadId: string, e: PersistedEvent, scrub: (text: 
     return text.trim() ? { threadId, seq: e.seq, role: 'assistant', text, plan: true, ...turn, at: e.ts } : undefined;
   }
   if (e.type !== 'user.message' && e.type !== 'assistant.text') return undefined;
-  const clean = scrub(e.text);
+  // The asks a message answered lead its text in their own words, a rule
+  // card's with Markdown's characters escaped (rule-cards.ts literal),
+  // which would hide a value from the scrubbing: each goes as what it reads
+  // as (throughEscapes), in the text and in `answers`.
+  const answered = e.type === 'user.message' ? (e.answers ?? []).map((a) => ({ ...a, sent: throughEscapes(a.action, scrub) })) : [];
+  const clean = scrub(answered.reduce((text, a) => (a.sent === a.action ? text : text.split(a.action).join(a.sent)), e.text));
   const cut = clean.length > MESSAGE_CHARS ? clean.slice(0, MESSAGE_CHARS) + '\n\n[cut: the rest is on the Mac]' : clean;
   // Mike's own pictures stay on the Mac, so the phone and website get a line saying
   // there were some; a photo sent with no words would be an empty bubble.
@@ -1795,7 +1865,7 @@ export function toMessageDoc(threadId: string, e: PersistedEvent, scrub: (text: 
   // The asks it answered, scrubbed as its words are, so the phone draws
   // them as the Mac does (it finds them at the start of the text).
   if (e.type === 'user.message' && e.answers?.length) {
-    const answers = answersInText(text, e.answers.map((a) => ({ action: scrub(a.action), answer: scrub(a.answer) })));
+    const answers = answersInText(text, answered.map((a) => ({ action: scrub(a.sent), answer: scrub(a.answer) })));
     if (answers) doc.answers = answers;
   }
   // Why the runner sent its own message (a few words, "Codex answered"),
@@ -2316,9 +2386,12 @@ export class ConvexSync {
       const clean = this.scrubber.doc(args);
       // The last scrub can know a secret toMessageDoc's didn't (a .env read
       // since): a message's answers go only as that text still says them
-      // (Codex's review, 18 Nov).
+      // (Codex's review, 18 Nov), and a note's card is read again from its
+      // text as it is now, as a piece of a secret cut off in a fact or a
+      // clipped detail is one the scrub can miss.
       if (fn === 'sync:appendMessages' && Array.isArray(clean.messages)) {
         clean.messages = (clean.messages as MessageDoc[]).map((m) => {
+          if (m.noteCard) m = { ...m, noteCard: noteCard(m.text) };
           if (!m.answers) return m;
           const { answers, ...rest } = m;
           const kept = answersInText(m.text, answers);
@@ -2466,6 +2539,8 @@ export class ConvexSync {
     this.index?.stop();
     this.flushTimer?.cancel();
     this.heartbeatTimer?.cancel();
+    this.badgeTimer?.cancel();
+    this.badgeTimer = undefined;
     this.sharedUsageTimer?.cancel();
     this.sharedUsageTimer = undefined;
     this.presenceTimer?.cancel();
@@ -3327,6 +3402,47 @@ export class ConvexSync {
     return Boolean(this.deps.key?.startsWith('tbr_'));
   }
 
+  /**
+   * The archive's text in Convex (convex/archive.ts; archive-upload.ts), when
+   * sync is running and the backend takes it: 'tooOld' when it's heard and
+   * doesn't. Never a box's (a box's key may not call it either).
+   */
+  archiveText(): ArchiveTextBackend | 'tooOld' | undefined {
+    const key = this.deps.key;
+    if (this.off || !this.running || !key || this.deps.box || this.backendApiVersion === undefined) return undefined;
+    if (this.backendApiVersion < ARCHIVE_TEXT_API_VERSION) return 'tooOld';
+    const runnerId = this.runnerId;
+    const post = (kind: 'mutation' | 'query', fn: string, args: Record<string, unknown>) => this.post(kind, fn, { key, runnerId, ...args });
+    const v152 = this.backendApiVersion >= ARCHIVE_LIMITS_API_VERSION;
+    return {
+      uploadUrl: async (resend, bytes) => (await post('mutation', 'archive:textUploadUrl', v152 ? { ...(resend ? { resend } : {}), ...(bytes !== undefined ? { bytes } : {}) } : {})) as string,
+      upload: (url, bytes) => this.upload(url, bytes, 'application/octet-stream'),
+      addText: async (a) => (await post('mutation', 'archive:addText', a)) as AddTextAnswer,
+      dropText: async (threadId, fromSeq, keep) => (await post('mutation', 'archive:dropText', { threadId, fromSeq, ...(keep && v152 ? { keep } : {}) })) as DropAnswer,
+      marks: async (cursor) => (await post('query', 'archive:textMarks', cursor ? { cursor } : {})) as Awaited<ReturnType<ArchiveTextBackend['marks']>>,
+      ...(v152 ? { usage: async () => (await post('query', 'archive:textUsage', {})) as Awaited<ReturnType<NonNullable<ArchiveTextBackend['usage']>>> } : {}),
+      thread: async (threadId) => (await post('query', 'archive:textThread', { threadId })) as TextThreadAnswer,
+      discard: async (storageIds) => {
+        await post('mutation', 'archive:discardText', { storageIds });
+      },
+    };
+  }
+
+  /**
+   * The archive's limits (API 152; `tb archive limits`): read, or with
+   * `text` set (bytes, or null for the default). Only the owner key may;
+   * a backend older than 152 has none to read or set.
+   */
+  async archiveLimits(text?: number | null): Promise<ArchiveLimits> {
+    const key = this.deps.key;
+    if (this.off || !key || this.deps.box) throw new Error('sync is off here, so there is no archive in Convex to set limits on');
+    if (!this.ownerKey()) throw new Error("only the main Mac (the owner key) can see or set the archive's limits");
+    if (this.backendApiVersion === undefined) throw new Error('not connected to the Convex backend yet; try again in a moment');
+    if (this.backendApiVersion < ARCHIVE_LIMITS_API_VERSION) throw new Error(`the Convex backend (API ${this.backendApiVersion}) has no archive limits yet; it gets them with the next backend deploy`);
+    if (text === undefined) return (await this.post('query', 'archive:textLimits', { key })) as ArchiveLimits;
+    return (await this.post('mutation', 'archive:setLimits', { key, text })) as ArchiveLimits;
+  }
+
   // A runner key (tbr_) or a box key (tbb_) isn't the owner's: such a runner
   // asks the main Mac (create_thread on another runner files a request).
   ownerKey(): boolean {
@@ -4173,7 +4289,7 @@ export class ConvexSync {
         end?.turn,
         t.needs === 'nothing' ? end?.nextPick : undefined,
         t.needs === 'nothing' ? end?.nextSuggested : undefined,
-        t.needs === 'nothing' && !t.archivedAt ? this.deps.doneTasks?.shown(t.id, end?.next ?? [], end?.nextPick === 'one') : undefined,
+        t.needs === 'nothing' && !t.archivedAt ? this.deps.doneTasks?.shown(t.id) : undefined,
       );
     let doc = build(archivedCached ? undefined : this.earliestSeq(t));
     if (doc.doneTasks) this.withDoneTasks.add(t.id);
@@ -5426,6 +5542,8 @@ export class ConvexSync {
     if (v === undefined || v < MESSAGE_ANSWERS_API_VERSION) messages = messages.map((m) => (m.answers ? (({ answers, ...rest }) => rest)(m) : m));
     // Before API 98 the validator has no `wakeReason`; the note just has no header.
     if (v === undefined || v < MESSAGE_WAKE_REASON_API_VERSION) messages = messages.map((m) => (m.wakeReason ? (({ wakeReason, ...rest }) => rest)(m) : m));
+    // Before API 148 the validator has no `noteCard`; the apps draw a plain pill.
+    if (v === undefined || v < NOTE_CARD_API_VERSION) messages = messages.map((m) => (m.noteCard ? (({ noteCard, ...rest }) => rest)(m) : m));
     // The buttons' state as it is now, not when the row was made: a press
     // while the row waited would otherwise go up stale.
     if (v !== undefined && v >= BUTTONS_API_VERSION) messages = messages.map((m) => this.withButtons(m));
@@ -5708,6 +5826,26 @@ export class ConvexSync {
     this.presenceTimer = this.deps.clock.setTimeout(() => void this.checkPresence(), PRESENCE_MS);
   }
 
+  // The Tasks badge last sent, and a heartbeat brought forward when a task
+  // change moves it, so the phone's count follows in seconds, not a minute
+  // (docs/protocol/task-workspace.md, "The Tasks badge").
+  private sentBadge = '';
+  private badgeTimer?: TimerHandle;
+
+  taskBadgeChanged(): void {
+    if (!this.running || this.badgeTimer || (this.backendApiVersion ?? 0) < TASK_BADGE_API_VERSION) return;
+    this.badgeTimer = this.deps.clock.setTimeout(() => {
+      this.badgeTimer = undefined;
+      if (!this.running || JSON.stringify(this.badgeNow() ?? null) === this.sentBadge) return;
+      this.heartbeatTimer?.cancel();
+      this.heartbeat();
+    }, 2000);
+  }
+
+  private badgeNow(): { count: number; tone: 'amber' | 'red' } | undefined {
+    return (this.backendApiVersion ?? 0) >= TASK_BADGE_API_VERSION && this.deps.taskWorkspace?.() ? this.deps.taskBadge?.() : undefined;
+  }
+
   private heartbeat(): void {
     if (!this.running) return;
     this.scrubber.known.refreshIfDue();
@@ -5755,6 +5893,11 @@ export class ConvexSync {
       ...(this.deps.config.icon && (this.backendApiVersion ?? 0) >= RUNNER_ICON_API_VERSION ? { icon: this.deps.config.icon } : {}),
       ...(this.stats?.pressure && (this.backendApiVersion ?? 0) >= RUNNER_STATS_API_VERSION ? { pressure: this.stats.pressure } : {}),
       ...((this.backendApiVersion ?? 0) >= TASK_WORKSPACE_API_VERSION && this.deps.taskWorkspace?.() ? {taskWorkspace:true} : {}),
+      ...(() => {
+        const badge = this.badgeNow();
+        this.sentBadge = JSON.stringify(badge ?? null);
+        return badge ? { taskBadge: badge } : {};
+      })(),
       ...this.screenField(),
       ...followProblem,
       ...updateFailed,
@@ -6542,22 +6685,6 @@ export class ConvexSync {
     return out;
   }
 
-  // The done card's "Track: " row the phone or the website ticked, as it went
-  // up (scrubbed): the card standing now must still offer it.
-  private trackOffer(threadId: string, seen: string): void {
-    const tasks = this.deps.doneTasks;
-    if (!tasks) throw new Error('Tasks is off on this Mac.');
-    const t = this.getThread(threadId);
-    const end = t.needs === 'nothing' && !t.archivedAt ? this.lastEnd(t) : undefined;
-    const shown = end ? tasks.shown(threadId, end.next ?? [], end.nextPick === 'one') : undefined;
-    // By the words the app was shown, never the raw row: a row whose words
-    // a secret's scrubbing turned into another's must not be picked for it.
-    const offered = [...new Set((shown?.offers ?? []).map((o) => o.text))];
-    const rows = offered.filter((row) => this.scrubber.safeText(row) === seen);
-    if (rows.length !== 1) throw new Error(rows.length ? 'That task offer reads the same as another here: add it on the Mac.' : "That task offer isn't on this thread's card any more.");
-    tasks.track(threadId, rows[0]!);
-  }
-
   // The phone, the website and another Mac saw the open card's asks as they
   // went up, scrubbed (toThreadDoc through scrubber.doc), so an answer may
   // name its ask in scrubbed words. Each goes back to the ask's real words,
@@ -6569,23 +6696,28 @@ export class ConvexSync {
   // second review).
   private realAskAnswers(threadId: string, answers: AskAnswer[]): { answers: AskAnswer[]; views: AskViews } {
     const views: AskViews = {};
-    let asks: { action: string }[] | undefined;
+    let asks: OpenAsk[] | undefined;
     try {
       asks = this.deps.runner.get(threadId).asks;
     } catch {
       return { answers, views };
     }
     if (!asks?.length) return { answers, views };
+    const safe = this.scrubber.safeText;
+    // An ask's words as they went up, and whether those or any part of the
+    // rule it shows lost something on the way: then it wasn't seen whole.
+    const sent = (k: OpenAsk) => safe(ruleAskSent(k, safe).action);
+    const hidden = (k: OpenAsk) => sent(k) !== k.action || [k.rule?.title, ...(k.rule?.remove ?? []), ...(k.rule?.add ?? [])].some((x) => typeof x === 'string' && safe(x) !== x);
     const out = answers.map((a) => {
       const direct = asks.find((k) => k.action === a.action);
-      const seen = direct ? [direct] : asks.filter((k) => this.scrubber.safeText(k.action) === a.action);
+      const seen = direct ? [direct] : asks.filter((k) => sent(k) === a.action);
       if (seen.length > 1) {
         (views.unclear ??= []).push(...seen.map((k) => k.action));
         return a;
       }
       const ask = seen[0];
       if (!ask) return a;
-      if (this.scrubber.safeText(ask.action) !== ask.action) (views.partial ??= []).push(ask.action);
+      if (hidden(ask)) (views.partial ??= []).push(ask.action);
       return { ...a, action: ask.action };
     });
     return { answers: out, views };
@@ -6684,10 +6816,9 @@ export class ConvexSync {
           await host.update({ threadId: id, archived: true, ...verdict, ...(a.by === 'agent' ? { archivedBy: 'agent' as const } : {}) });
         }
         else if (typeof a.trackOffer === 'string') {
-          // A "Track: " row ticked on the phone or the website (API 145): only
-          // one the card standing now offers, by its words as they went up.
-          this.trackOffer(id, a.trackOffer);
-          return { threadId: id };
+          // A "Track: " row ticked on an older phone or website build: task
+          // offers are gone (18 Dec 2026), a follow-up is saved as a task on the Mac.
+          throw new Error('Adding a task from the Done card is on the Mac now: Save as task on the follow-up.');
         } else if (a.taskClosing && typeof a.taskClosing === 'object') {
           const c = a.taskClosing as { taskId?: unknown; on?: unknown };
           if (typeof c.taskId !== 'string' || typeof c.on !== 'boolean') throw new Error('taskClosing is { taskId, on }.');

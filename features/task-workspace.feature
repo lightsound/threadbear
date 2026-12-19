@@ -34,9 +34,43 @@ Feature: Tasks across projects
     When I press the control "Show Needs you in Tasks"
     Then the thread has 1 task control named "Open task Pick a sidebar layout for tasks"
     And the thread has 0 task controls named "Open task Relay keys"
-    When I press the control "Show task columns"
+    When I press the control "Lay tasks out as a list, columns or a calendar"
+    And I choose "Columns" in the menu
     Then the thread has 1 task control named "Open task Pick a sidebar layout for tasks"
-    And the thread has 1 task control named "Show the task list"
+    And the thread has 0 task controls named "Group tasks"
+    When I press the control "Lay tasks out as a list, columns or a calendar"
+    And I choose "List" in the menu
+    Then the thread has 1 task control named "Group tasks"
+
+  @projects.tasks @task-workspace
+  Scenario: The calendar puts each task on the day it's due, subtasks too
+    When I click "Tasks" in the activity bar
+    And I press the control "Lay tasks out as a list, columns or a calendar"
+    And I choose "Calendar" in the menu
+    Then the thread has 1 task control named "Open task Compare SQLite and plain files"
+    And the thread has 1 task control named "Open task Retry with backoff"
+    And the thread has 0 task controls named "Open task Relay keys"
+    When I press the control "Show tasks with no due date, to drag onto a day"
+    Then the thread has 1 task control named "Open task Relay keys"
+    When I press the control "Hide tasks with no due date"
+    Then the thread has 0 task controls named "Open task Relay keys"
+    When I press the control "Next month"
+    Then the thread has 1 task control named "Go to this month"
+    When I press the control "Go to this month"
+    Then the thread has 1 task control named "Open task Compare SQLite and plain files"
+
+  @projects.tasks @task-workspace
+  Scenario: The Tasks button counts what's pressing, and its right-click chooses what counts
+    Then the activity bar's "Tasks" button counts 2
+    And the activity bar's "Tasks" button's count is red
+    When I right-click "Tasks" in the activity bar
+    And I press the control "Stop counting overdue tasks"
+    Then the activity bar's "Tasks" button counts 1
+    And the activity bar's "Tasks" button's count is amber
+    When I press the control "Show the tasks the badge counts"
+    Then the sidebar shows the "tasks" view
+    And the thread has 1 task control named "Open task Compare SQLite and plain files"
+    And the thread has 0 task controls named "Open task Relay keys"
 
   @projects.tasks @task-workspace
   Scenario: Sort, group and widen the list of tasks from the icons beside the add box
@@ -139,11 +173,31 @@ Feature: Tasks across projects
     Then the thread has 1 task control named "Show Photo sync in Tasks"
 
   @projects.tasks @task-workspace
+  Scenario: Drag the Tags heading above Projects in the Tasks sidebar, and it stays there
+    When I click "Tasks" in the activity bar
+    And I press the control "New task from anywhere"
+    And I type "Pick a tag colour" where the cursor is
+    And I press the control "Add tags"
+    And I type "Design" where the cursor is
+    And I press Return
+    And I press the control "Add tags"
+    And I press Return
+    Then the task "Pick a tag colour" is todo with 0 linked threads
+    And the Tasks sidebar's "Projects" heading comes before "Tags"
+    When I start dragging the "Tags" heading to "Projects"
+    And I drop the dragged section heading
+    Then the Tasks sidebar's "Tags" heading comes before "Projects"
+    And the thread has 1 task control named "Show Design in Tasks"
+    When the app is quit and opened again
+    And I click "Tasks" in the activity bar
+    Then the Tasks sidebar's "Tags" heading comes before "Projects"
+
+  @projects.tasks @task-workspace
   Scenario: Save a suggested follow-up without sending or starting it
     When I open the thread "Tidy the imports in the uploader"
     And I press the control "Save as task: Turn on the lint rule that sorts imports"
     Then the thread has 1 task control named "Choose projects for this task"
-    When I press the control "Save to Backlog without starting a thread"
+    When I click Save task in the New task dialog
     Then the thread has 0 task controls named "Choose projects for this task"
     And the card in the composer says "Done"
     And the task "Turn on the lint rule that sorts imports" is todo with 0 linked threads
@@ -152,16 +206,13 @@ Feature: Tasks across projects
     Then the thread has 1 task control named "Open task Turn on the lint rule that sorts imports"
 
   @projects.tasks @task-workspace
-  Scenario: Tick a task the agent offers and it is added without sending anything
+  Scenario: An old "Track: " follow-up is an ordinary follow-up I can save as a task
     When I open the thread "Tidy the imports in the uploader"
     And the agent there finishes with the follow-ups "Track: Turn on import sorting in CI" and "Rename the helper file"
     Then the card offers the follow-up "[ ] Track: Turn on import sorting in CI"
-    And the thread has 0 task controls named "Save as task: Track: Turn on import sorting in CI"
-    When I press the control "Add this to your tasks, in Backlog"
-    Then the card offers the follow-up "[x] Track: Turn on import sorting in CI (added #"
-    And the card in the composer says "Done"
-    And the task "Turn on import sorting in CI" is todo with 0 linked threads
+    And the thread has 1 task control named "Save as task: Track: Turn on import sorting in CI"
     And the thread has 1 task control named "Save as task: Rename the helper file"
+    And the thread has 0 task controls named "Add this to your tasks, in Backlog"
 
   @projects.tasks @task-workspace
   Scenario: A task of mine the agent finished closes when I archive the thread
@@ -198,12 +249,12 @@ Feature: Tasks across projects
     And I press the control "New task from anywhere"
     Then New task has even gaps around Save and no shortcut badges
     When I hold ⌘
-    Then New task has even gaps around Save and all five shortcut badges
+    Then New task has even gaps around Save and all six shortcut badges
     When I let go of ⌘
     Then New task has even gaps around Save and no shortcut badges
     When I press Tab
     And I hold ⌘
-    Then New task has even gaps around Save and all five shortcut badges
+    Then New task has even gaps around Save and all six shortcut badges
     When I let go of ⌘
     Then New task has even gaps around Save and no shortcut badges
 
@@ -228,6 +279,7 @@ Feature: Tasks across projects
     And I press Return
     Then the thread has 0 task controls named "Choose projects for this task"
     And the task "Book the van for the market stall" was saved to be titled in the background, with "I need to book the van for the market stall so we can carry the tables on Saturday." as its details
+    And the task "Book the van for the market stall" was saved with "title list priority projects tags due kind" left on automatic
 
   @projects.tasks @task-workspace
   Scenario: New task takes a priority and suggests a project from the title's words
@@ -239,7 +291,42 @@ Feature: Tasks across projects
     And I press the control "Set priority to Urgent"
     And I press Return
     Then the task "Resume uploads on flaky wifi" was saved as urgent priority in project "p_3b1d9e20"
+    And the task "Resume uploads on flaky wifi" was saved with "list projects tags due kind" left on automatic
     And the thread has 1 task control named "Urgent priority"
+
+  @projects.tasks @task-workspace
+  Scenario: New task leaves every field it isn't given on automatic, and No priority keeps it empty
+    When I click "Tasks" in the activity bar
+    And I press the control "New task from anywhere"
+    And I type "Water the plants" where the cursor is
+    And I press Return
+    Then the task "Water the plants" was saved with "list priority projects tags due kind" left on automatic
+    When I press the control "New task from anywhere"
+    And I type "Sweep the yard" where the cursor is
+    And I press the control "Set priority"
+    And I press the control "Remove the priority"
+    And I press Return
+    Then the task "Sweep the yard" was saved with "list projects tags due kind" left on automatic
+    When the small model fills in "Water the plants" as high priority, due "2026-12-22"
+    And I press the control "Show All tasks in Tasks"
+    And I press the control "Open task Water the plants"
+    Then the thread has 2 task controls named "Filled in from what you wrote. Change it to make it yours"
+
+  @projects.tasks @task-workspace
+  Scenario: A task's due date is picked from a calendar and cleared from its chip
+    When I click "Tasks" in the activity bar
+    And I press the control "New task from anywhere"
+    And I type "Pack the picnic blanket" where the cursor is
+    And I press Return
+    And I press the control "Show No project in Tasks"
+    And I press the control "Open task Pack the picnic blanket"
+    And I press the control "Set a due date"
+    And I press the control "Due tomorrow"
+    Then the task "Pack the picnic blanket" was saved due tomorrow
+    And the thread has 1 task control named "Change the due date"
+    When I press the control "Clear the due date"
+    Then the task "Pack the picnic blanket" was saved with no due date
+    And the thread has 1 task control named "Set a due date"
 
   @projects.tasks @task-workspace
   Scenario: A task's right-click menu has every field, and Delete removes it for good after asking

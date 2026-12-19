@@ -78,6 +78,12 @@ function isLoopbackAddress(address: string): boolean {
 export type GuardOptions = {
   // Lets tests reach http://127.0.0.1 servers. Never set in production.
   allowLoopback?: boolean;
+  // For an upstream the owner marked local: this one origin on this
+  // computer (http://127.0.0.1:<port>) and nothing else, on every request
+  // and every redirect, so its token can't be led to another listener.
+  // It has to be a loopback address written as numbers: a name such as
+  // localhost is whatever the resolver says it is.
+  only?: string;
 };
 
 export class BlockedRequestError extends Error {
@@ -93,6 +99,15 @@ const BLOCKED_HOSTNAMES = /(^|\.)(localhost|local|internal|home\.arpa)$/i;
 export function checkUrl(input: string | URL, options: GuardOptions = {}): URL {
   const url = new URL(input);
   const host = url.hostname.replace(/^\[|\]$/g, "");
+  if (options.only !== undefined) {
+    if (url.username || url.password) {
+      throw new BlockedRequestError(`Refusing a URL with credentials in it: ${url.origin}`);
+    }
+    if (url.origin !== options.only || isIP(host) === 0 || !isLoopbackAddress(host) || (url.protocol !== "http:" && url.protocol !== "https:")) {
+      throw new BlockedRequestError(`Refusing ${url.origin}: this local service is only ${options.only}`);
+    }
+    return url;
+  }
   const loopbackOk =
     options.allowLoopback === true &&
     (host === "localhost" || (isIP(host) !== 0 && isLoopbackAddress(host)));
@@ -140,7 +155,8 @@ function guardedLookup(options: GuardOptions = {}) {
       const bad = addresses.find(
         (entry) =>
           isPrivateAddress(entry.address) &&
-          !(options.allowLoopback && isLoopbackAddress(entry.address)),
+          // With `only`, checkUrl let nothing through but a loopback number.
+          !((options.allowLoopback || options.only !== undefined) && isLoopbackAddress(entry.address)),
       );
       if (bad || addresses.length === 0) {
         const blockedError = new BlockedRequestError(

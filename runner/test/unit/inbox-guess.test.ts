@@ -14,7 +14,6 @@ import { nullLogger } from '../../src/log.ts';
 import { PATIENCE_MS } from '../helpers/patience.ts';
 import type { GenerateParams, ModelResult } from '../../src/models/index.ts';
 import { GUESS_CATCH_UP_MS, INBOX_GUESS_FILE, pendingStepWhy, readGuess, replyHasVisuals } from '../../src/runner/inbox-guess.ts';
-import { isTrackOffer } from '../../src/project-tasks-store.ts';
 import { codeModeGeneratesVisual } from '../../src/visual-tool.ts';
 import { AcpNormalizer } from '../../src/adapters/acp/normalize.ts';
 import type { NormalizerContext } from '../../src/adapters/context.ts';
@@ -35,7 +34,7 @@ const settle = () => new Promise((r) => setTimeout(r, 150));
 
 type Answer = string | ModelResult<string>;
 
-function setup(o: { quiet?: boolean; strong?: Answer | ((n: number) => Answer); hold?: Promise<void>; taskWaitWhy?: (threadId: string, next: readonly string[]) => string | undefined; closeTasksWith?: (threadId: string) => string[] } = {}) {
+function setup(o: { quiet?: boolean; strong?: Answer | ((n: number) => Answer); hold?: Promise<void>; taskWaitWhy?: (threadId: string) => string | undefined; closeTasksWith?: (threadId: string) => string[] } = {}) {
   const home = tmpDir();
   fs.writeFileSync(path.join(home, 'runner.json'), JSON.stringify({ quietInbox: o.quiet !== false }));
   const asked: GenerateParams[] = [];
@@ -135,25 +134,6 @@ test('suggested follow-ups are shown to the model rather than auto-forced to sho
   assert.equal(h.lines()[0].prompt, 6);
 });
 
-// A task offered for him to keep is a decision (Mike, 16 Dec 2026): a
-// scheduled run's offer that Quiet inbox put away would never be seen.
-test('a task offer nobody has saved keeps the thread in the inbox by rule, and a saved one is the model\'s call', async () => {
-  const saved = new Set<string>();
-  const h = setup({ strong: '{"guess":"skip","why":"A routine receipt."}', taskWaitWhy: (_id, next) => next.some((n) => isTrackOffer(n) && !saved.has(n)) ? 'A task is offered for him to add.' : undefined });
-  const offer = 'Track: Schedules fire at the old timezone after travel';
-  const id = mine(h);
-  finish(h, id, { needs: 'nothing', next: [offer] });
-  await until(() => h.lines().length === 1, 'the rule guess written down');
-  await settle();
-  assert.deepEqual(h.lines()[0].guesses, [{ by: 'rule', skip: false, why: 'A task is offered for him to add.' }]);
-  assert.equal(h.asked.length, 0);
-  assert.equal(h.runner.get(id).archivedAt, undefined);
-  saved.add(offer);
-  const other = mine(h, 'And the next one');
-  finish(h, other, { needs: 'nothing', next: [offer] });
-  await until(() => Boolean(h.runner.get(other).quietlyArchived), 'the thread with nothing left to decide archived');
-});
-
 // "Close with the thread" (Mike, 16 Dec 2026): his task an agent finished
 // closes when he archives the thread himself, never when anything else does.
 test('his tasks waiting on a thread close when he archives it, and stay waiting when an agent or Quiet inbox does', async () => {
@@ -183,8 +163,9 @@ test('his tasks waiting on a thread close when he archives it, and stay waiting 
   assert.ok(notes.includes('Closed with this thread: #2 Release notes page.'), notes.join(' | '));
 });
 
-test('a scheduled run of an archived thread that offers a task stays out of the archive, and one with nothing goes back', async () => {
-  const h = setup({ quiet: false, taskWaitWhy: (_id, next) => next.some(isTrackOffer) ? 'A task is offered for him to add.' : undefined });
+test('a scheduled run of an archived thread that finished his task stays out of the archive, and one with nothing goes back', async () => {
+  const waiting = new Set<string>();
+  const h = setup({ quiet: false, taskWaitWhy: (id) => (waiting.has(id) ? 'A task of his closes when he archives this.' : undefined) });
   const watched = mine(h, 'Nightly check');
   finish(h, watched);
   h.runner.update({ threadId: watched, archived: true });
@@ -195,9 +176,10 @@ test('a scheduled run of an archived thread that offers a task stays out of the 
   assert.ok(h.runner.get(watched).archivedAt, 'a run with nothing for him goes back');
   h.runner.send(watched, 'Run scheduled check', [], { origin: 'schedule' });
   h.adapter.sessions.filter((x) => x.opts.threadId === watched).at(-1)!.init();
-  finish(h, watched, { needs: 'nothing', next: ['Track: Schedules fire at the old timezone after travel'] }, 'Found one thing.');
+  waiting.add(watched);
+  finish(h, watched, { needs: 'nothing' }, 'Fixed the timezone bug.');
   await settle();
-  assert.equal(h.runner.get(watched).archivedAt, undefined, 'the offer waits for him in the inbox');
+  assert.equal(h.runner.get(watched).archivedAt, undefined, 'the task closing waits for him in the inbox');
   assert.equal(h.runner.threads.get(watched)!.rec.unarchivedBySchedule, undefined);
 });
 

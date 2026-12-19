@@ -75,6 +75,7 @@ Never report these, they are expected between platforms:
 - buttons that act on the thread (Send back, Approve, Archive, Retry): not every app has every action, by design. That includes the reference's small help (?) icon at the end of a follow-up or option row: it asks the agent what that line means, it isn't a note being left out;
 - a picture the reference itself couldn't load (a grey box saying "Couldn't get it ..."): the run's pictures don't reach every app, so its absence elsewhere isn't a difference;
 - collapsed activity rows ("Worked", "Used a tool", tool rows) differing in wording, timings like "0 ms", or being shown vs folded;
+- a note (a pill on a thin line across the thread) opened into a box under it holding its whole sentence on one app and closed on another: the run opens the phones' notes so their words can be read;
 - timestamps and dates;
 - text cut off at the edge of a picture or scrolled out of view on a smaller screen, if the rest of the picture agrees with it.
 ${CHOSEN.join('\n')}

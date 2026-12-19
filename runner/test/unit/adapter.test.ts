@@ -12,7 +12,7 @@ import { cardDecisive } from '../../src/tools.ts';
 import { PATCH_FOLDER_REFUSED } from '../../src/code-writes.ts';
 import { autoModeRules } from '../../src/auto-mode-rules.ts';
 import { Exposure, exposure, setExposure } from '../../src/patch-exposure.ts';
-import { defaultHome } from '../../src/config.ts';
+import { defaultHome, paths } from '../../src/config.ts';
 import { ALWAYS_ASK_TOOLS, NEVER_ASK_TOOLS } from '../../src/threadbear-mcp.ts';
 import { END_TURN_FULL_NAME, END_TURN_NUDGE, ONE_REPLY_END_TURN_NUDGE, ONE_REPLY_WRITE_NUDGE, ARCHIVE_ADDED, oneReplyAccepted, oneReplyAlreadyWritten, REPLY_ASKS } from '../../src/needs.ts';
 
@@ -1455,7 +1455,7 @@ test('a background wait loop is refused before it runs, in every mode, and a sho
 // (Mike, 17 Dec 2026): a user's own, from their Claude settings, apply as
 // they are. Auto mode's classifier gets Threadbear's rules instead, in every
 // mode, as a session on Full can be switched to Auto (auto-mode-rules.ts).
-test('no sandbox setting is sent in any mode, and every session carries auto mode rules naming the keys, ask_secret answers included, and the defaults', async () => {
+test('no sandbox setting is sent in any mode, and every session carries auto mode rules naming the keys and the defaults', async () => {
   const home = tmpDir();
   for (const permissionMode of ['ask', 'auto', 'plan', 'full'] as const) {
     const { session, state } = start([], { env: { THREADBEAR_HOME: home }, permissionMode });
@@ -1465,7 +1465,7 @@ test('no sandbox setting is sent in any mode, and every session carries auto mod
     for (const list of [rules.environment, rules.allow, rules.hard_deny]) assert.equal(list[0], '$defaults');
     const deny = rules.hard_deny.join('\n');
     assert.ok(deny.includes(path.join(home, 'secrets')));
-    assert.ok(!JSON.stringify(rules).includes('asked'), 'no exception for secrets/asked');
+    assert.ok(!JSON.stringify(rules).includes(path.join('secrets', 'asked')), 'no exception for secrets/asked');
     for (const mode of ['auto', 'full', 'ask', 'plan'] as const) await session.setPermissionMode(mode);
     assert.ok(!state.flags.some((f) => f && typeof f === 'object' && 'sandbox' in f), 'no sandbox flag settings either');
     state.close!();
@@ -1484,11 +1484,13 @@ test("an untrusted folder's settings travel beside the rules, which they can't r
 // A shell below Full is never refused for the sandbox's sake: a user's own
 // sandbox is theirs, Claude's unsandboxed retry included. Threadbear's text
 // guard and file tool refusals still stand, on a Mac through the data
-// volume's other name too, and an ask_secret answer is refused like the rest
-// of secrets/, as before.
-test("below Full shells run unconfined, and the secrets text guard and tool refusals stand, ask_secret answers included", async () => {
+// volume's other name too. An ask_secret answer is in a folder of its own
+// (18 Dec 2026), so its command goes ahead; one left in secrets/asked from
+// before is refused like the rest of secrets/.
+test("below Full shells run unconfined, and the secrets text guard and tool refusals stand, while an ask_secret answer can be used", async () => {
   const home = fs.realpathSync(tmpDir());
   const answer = path.join(home, 'secrets', 'asked', 'a'.repeat(32));
+  const ours = path.join(paths.answers(home), 'a'.repeat(32));
   for (const permissionMode of ['ask', 'auto', 'plan'] as const) {
     const { session, state } = start([], { env: { THREADBEAR_HOME: home }, permissionMode });
     const hook = state.options.hooks.PreToolUse[0].hooks[0];
@@ -1506,6 +1508,9 @@ test("below Full shells run unconfined, and the secrets text guard and tool refu
     assert.equal(await denied('Bash', { command: `TOKEN="$(cat '${answer}')" wrangler whoami` }), true);
     assert.equal(await denied('Bash', { command: `SUDO_ASKPASS=${answer}.askpass sudo -A true` }), true);
     assert.equal(await denied('Read', { file_path: answer }), true);
+    assert.equal(await denied('Bash', { command: `TOKEN="$(cat '${ours}')" wrangler whoami` }), false, permissionMode);
+    assert.equal(await denied('Bash', { command: `SUDO_ASKPASS=${ours}.askpass sudo -A true` }), false, permissionMode);
+    assert.equal(await denied('Read', { file_path: ours }), true, 'used in a command, never read with a file tool');
     state.close!();
     await session.end();
   }

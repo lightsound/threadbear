@@ -503,8 +503,9 @@ export type ProjectIcon = {
   image?: ImageRef; // a copy in the runner's data dir, at most 256 px
   symbol?: string; // an SF Symbol name, when there's no picture
   from?: string; // the file the picture was copied from
-  // librarian: found by itself and kept up to date; mike or agent: chosen,
-  // and left alone until set back to automatic.
+  // librarian: found by itself and kept up to date; mike: chosen, and left
+  // alone until set back to automatic; agent: the same until the repo gets
+  // a new icon of its own (docs/protocol/projects.md, "Icons").
   by: ProjectMaker;
   updatedAt: string;
 };
@@ -1043,14 +1044,27 @@ export type NeedsWho = 'you' | 'nothing';
 // (suggested, an index into options) marked; he can always write his own.
 // optionNotes: with one reply, what each option does if Mike picks it, in
 // the options' order ("" for none); the card draws them under the labels.
-export type Ask = { action: string; where?: string; reply?: string; why?: string; options?: string[]; optionNotes?: string[]; suggested?: number; links?: AskLink[] };
+export type Ask = { action: string; where?: string; reply?: string; why?: string; options?: string[]; optionNotes?: string[]; suggested?: number; links?: AskLink[]; rule?: AskRule };
+// A rule ask's change in parts (rule-cards.ts), for an app that draws it in
+// a block of its own rather than as the ask's words, which say the same:
+// the question, the rule line taken out and the lines put in. Each is drawn
+// as plain text, never Markdown. Only the runner makes one. It goes to the
+// backend too (API 150), for another Mac; the phone and the website still
+// draw the words.
+export type AskRule = { title: string; remove?: string[]; add?: string[] };
 // Somewhere to go to do or judge an ask: a web page, or a file or folder
 // on this Mac (an absolute or ~ path). The app shows each as a button.
 export type AskLink = { title: string; url: string };
 // Which of the open card's asks a message answers, and how, so the app
 // can show the answers as answers rather than as text Mike wrote. The
 // agent only ever sees the message's text.
-export type AskAnswer = { action: string; answer: string };
+// `rule`: the parts of a rule card the app drew in place of its words, as
+// sent with the answer (threads.send), so the runner can check them against
+// the proposal before the answer does anything. `extras`: the app drew more
+// of the ask than its words (or parts) and buttons (a reason, a note under a
+// button, a link), which a rule card has none of. Neither is stored with the message.
+// `options`: the buttons it drew for the ask.
+export type AskAnswer = { action: string; answer: string; options?: string[]; rule?: AskRule; extras?: true };
 export type OpenAsk = Ask & { ticked?: true };
 
 export type PersistedEvent = Envelope & EventBody;

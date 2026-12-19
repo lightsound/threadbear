@@ -275,6 +275,7 @@ pub fn try_symbol(name: &str) -> Option<Icon> {
         "circle.dashed" => IconName::CircleDashed,
         "pause.circle" => IconName::CirclePause,
         "person.2" => IconName::Users,
+        "person.crop.circle" => IconName::CircleUser,
         "pin.slash" => IconName::PinOff,
         "arrow.triangle.branch" => IconName::GitBranch,
         "cylinder.split.1x2" => IconName::Database,

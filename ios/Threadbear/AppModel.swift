@@ -1272,6 +1272,7 @@ final class AppModel {
             // -ThreadbearSlowLoad: the lists answer after a few seconds, to see the loading rows.
             // -ThreadbearPictures: and a thread with pictures, "pics".
             // -ThreadbearLoginNote: and one whose login ran out and moved, "moved".
+            // -ThreadbearNotes: and one with each kind of note pill, "notes" (-ThreadbearNotesOpen opens them).
             // -ThreadbearDiagrams: and one with a mermaid diagram and an html block.
             // -ThreadbearCode: and one with sql, ts and untagged code blocks, "code".
             // -ThreadbearLong: and a very long thread, "long".
@@ -1280,7 +1281,7 @@ final class AppModel {
             // -ThreadbearOffline: the Mac's been asleep for hours, so messages wait, and a3 has two waiting.
             let offline = args.contains("-ThreadbearOffline")
             // -ThreadbearManyThreads: and a long inbox, a few more running and starred, to scroll.
-            let fake = FakeBackend(runnerOnline: !offline, listDelay: args.contains("-ThreadbearSlowLoad") ? .seconds(6) : .zero, pictures: args.contains("-ThreadbearPictures"), long: args.contains("-ThreadbearLong"), secret: args.contains("-ThreadbearSecret"), diagrams: args.contains("-ThreadbearDiagrams"), code: args.contains("-ThreadbearCode"), runners: args.contains("-ThreadbearRunners"), queued: offline, many: args.contains("-ThreadbearManyThreads"), loginMoved: args.contains("-ThreadbearLoginNote"), tasks: args.contains("-ThreadbearTasks") || args.contains("-ThreadbearTaskWorkspace"))
+            let fake = FakeBackend(runnerOnline: !offline, listDelay: args.contains("-ThreadbearSlowLoad") ? .seconds(6) : .zero, pictures: args.contains("-ThreadbearPictures"), long: args.contains("-ThreadbearLong"), secret: args.contains("-ThreadbearSecret"), diagrams: args.contains("-ThreadbearDiagrams"), code: args.contains("-ThreadbearCode"), runners: args.contains("-ThreadbearRunners"), queued: offline, many: args.contains("-ThreadbearManyThreads"), loginMoved: args.contains("-ThreadbearLoginNote"), notes: args.contains("-ThreadbearNotes"), tasks: args.contains("-ThreadbearTasks") || args.contains("-ThreadbearTaskWorkspace"))
             // -ThreadbearSlowStart: a new thread takes a minute to start, so its Starting row stays.
             if args.contains("-ThreadbearSlowStart") { fake.startDelay = .seconds(60) }
             // -ThreadbearShortInbox: one thread in the inbox, one running, one of each put away.
@@ -1443,7 +1444,6 @@ final class AppModel {
         case .snooze, .snoozeUntilRestart: return hibernate(threadId, change)
         case let .rename(title): return rename(threadId, to: title)
         case let .settings(settings): return updateSettings(threadId: threadId, change: settings)
-        case let .trackOffer(row): return tickDoneTask(threadId, DoneTaskTick(.offer(row), on: true))
         case let .taskClosing(taskId, on): return tickDoneTask(threadId, DoneTaskTick(.close(taskId: taskId), on: on))
         }
         // Brought back: an archive of it from here that's done but not yet let go mustn't hide it.

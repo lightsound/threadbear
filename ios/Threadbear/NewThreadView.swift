@@ -75,6 +75,20 @@ struct NewThreadView: View {
                 .padding(.bottom, 24)
             }
             .scrollDismissesKeyboard(.interactively)
+            // Dictating: the drawer comes up from the bottom of the sheet, with
+            // the waveform and a Stop the full width, as in a thread (18 Dec).
+            .safeAreaInset(edge: .bottom) {
+                if hearing {
+                    DictationDrawer(dictation: dictation)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                        .background(.bar)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+            .animation(.snappy(duration: 0.25), value: hearing)
+            // A swipe down would close the sheet and drop what Whisper heard.
+            .interactiveDismissDisabled(hearing)
             .background(Color(.systemGroupedBackground).ignoresSafeArea())
             .navigationTitle("New thread")
             .navigationBarTitleDisplayMode(.inline)
@@ -165,6 +179,12 @@ struct NewThreadView: View {
             .onAppear { Dictation.prepare() }
             .onDisappear { dictation.close() }
             #if DEBUG
+            // For sim-shots.sh: the drawer, as the simulator has no one talking.
+            .task {
+                let args = ProcessInfo.processInfo.arguments
+                if args.contains("-ThreadbearDictating") { dictation.fakeListening() }
+                if args.contains("-ThreadbearTypingOut") { dictation.fakeTypingOut() }
+            }
             .onChange(of: model.clipTyped) { if let typed = model.clipTyped { text = typed } }
             .onChange(of: model.clipStartTaps) { start() }
             #endif
@@ -177,6 +197,8 @@ struct NewThreadView: View {
             }
         }
     }
+
+    private var hearing: Bool { dictation.isListening || dictation.isTranscribing }
 
     private var promptCard: some View {
         VStack(alignment: .leading, spacing: 0) {

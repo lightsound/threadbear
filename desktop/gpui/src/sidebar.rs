@@ -7,6 +7,7 @@
 // slow thing with no optimistic state, deleting a chat, shows a spinner in its
 // place and stops taking clicks until it lands.
 use crate::app::Threadbear;
+use crate::section_drag::{DragSurface, HeadingDrag};
 use crate::shell::SidebarMode;
 use crate::spinner::Spinner;
 use crate::{call, icons, now_ms, style};
@@ -470,6 +471,8 @@ impl MenuRow {
 #[derive(Clone, Debug)]
 pub(crate) enum MenuAction {
     Star(bool),
+    /// New task linked to the thread (inbox_priority.rs).
+    TrackAsTask,
     Archive,
     Unarchive,
     /// Back to the inbox, labelled a wrong hide (quiet_inbox.rs).
@@ -1629,6 +1632,7 @@ impl Threadbear {
             // A box over the window, so the thread isn't opened to rename it
             // (header.rs). Clicking the bar's title still edits it in place.
             MenuAction::Rename => self.rename_in_box(id, window, cx),
+            MenuAction::TrackAsTask => self.track_thread_as_task(&id, window, cx),
             MenuAction::CopyId => cx.write_to_clipboard(ClipboardItem::new_string(id)),
             // BearDock isn't in this app yet, so a thread opens in the main pane.
             MenuAction::OpenInPanel => self.open_thread_in_panel(id, cx),
@@ -1714,6 +1718,7 @@ impl Threadbear {
                 MenuRow::item("Star", "star", MenuAction::Star(true))
             },
         ]);
+        rows.extend(self.thread_task_menu_row(t));
         rows.push(MenuRow::submenu(
             "Hibernate",
             "moon.zzz",
@@ -1866,12 +1871,20 @@ impl Threadbear {
     }
 
     fn sort_menu_rows(&self) -> Vec<MenuRow> {
+        // Priority first goes by tasks, so only with the Tasks page on.
+        let tasks = self.task_workspace_on();
         std::iter::once(MenuRow::heading("Sort by"))
-            .chain(InboxOrder::ALL.into_iter().map(|order| {
-                let mut row = MenuRow::item(order.title(), order.symbol(), MenuAction::Sort(order));
-                row.checked = order == self.sidebar.order;
-                row
-            }))
+            .chain(
+                InboxOrder::ALL
+                    .into_iter()
+                    .filter(move |o| *o != InboxOrder::Priority || tasks)
+                    .map(|order| {
+                        let mut row =
+                            MenuRow::item(order.title(), order.symbol(), MenuAction::Sort(order));
+                        row.checked = order == self.sidebar.order;
+                        row
+                    }),
+            )
             .collect()
     }
 
@@ -2299,9 +2312,13 @@ impl Threadbear {
         let query = self.search.read(cx).value().trim().to_lowercase();
         let searching = !query.is_empty();
         let mut sections = self.shown_sections(cx, now);
-        let drag_active = self.sidebar.section_drag.is_active();
-        let dragged_key = self.sidebar.section_drag.dragged_key();
-        if let Some(preview) = self.sidebar.section_drag.preview_order() {
+        let drag_active = self.sidebar.section_drag.active_on(DragSurface::Threads);
+        let dragged_key = self.sidebar.section_drag.dragged_key(DragSurface::Threads);
+        if let Some(preview) = self
+            .sidebar
+            .section_drag
+            .preview_order(DragSurface::Threads)
+        {
             let ordered = threadbear_core::section_drag::reorder_sections(
                 std::mem::take(Rc::make_mut(&mut sections)),
                 &preview,
@@ -3059,7 +3076,13 @@ impl Threadbear {
                 .child(self.render_sort_button(p, cx))
                 .into_any_element()
         });
-        let drag = draggable.then_some((key, title, symbol, count));
+        let drag = draggable.then_some(HeadingDrag {
+            surface: DragSurface::Threads,
+            key,
+            title,
+            symbol,
+            count,
+        });
         self.section_heading_inner(
             key,
             title,
@@ -3135,9 +3158,9 @@ impl Threadbear {
 
     #[expect(
         clippy::too_many_arguments,
-        reason = "matches section_heading plus optional drag info for the Threads sidebar"
+        reason = "matches section_heading plus optional drag info for a sidebar whose sections reorder"
     )]
-    fn section_heading_inner(
+    pub(crate) fn section_heading_inner(
         &mut self,
         key: &str,
         title: &str,
@@ -3146,7 +3169,7 @@ impl Threadbear {
         folded: bool,
         foldable: bool,
         trailing: Option<AnyElement>,
-        drag: Option<(&'static str, &'static str, &'static str, usize)>,
+        drag: Option<HeadingDrag>,
         p: &Palette,
         on_toggle: impl Fn(&mut Threadbear, &mut Context<Threadbear>) + 'static,
         cx: &mut Context<Self>,
@@ -3246,10 +3269,10 @@ impl Threadbear {
                         )),
                 )
             });
-        let drag_marker = drag.map(|(drag_key, _, _, _)| {
+        let drag_marker = drag.map(|d| {
             self.sidebar
                 .section_drag
-                .heading_marker(drag_key)
+                .heading_marker(d.key)
                 .into_any_element()
         });
         h_flex()
@@ -3285,24 +3308,14 @@ impl Threadbear {
                     SharedString::from(format!("fold-{key}")),
                     tip
                 )
-                .when_some(
-                    drag,
-                    |btn, (drag_key, drag_title, drag_symbol, drag_count)| {
-                        btn.cursor_grab().on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, e: &MouseDownEvent, _, cx| {
-                                this.section_heading_pressed(
-                                    drag_key,
-                                    drag_title,
-                                    drag_symbol,
-                                    drag_count,
-                                    e.position,
-                                    cx,
-                                );
-                            }),
-                        )
-                    },
-                )
+                .when_some(drag, |btn, drag| {
+                    btn.cursor_grab().on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                            this.section_heading_pressed(drag, e.position, cx);
+                        }),
+                    )
+                })
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     if this.sidebar.section_drag.take_suppressed_click() {
                         return;
@@ -3323,7 +3336,11 @@ impl Threadbear {
 
     /// `InboxOrderMenu`: the sort button at the end of the Inbox heading.
     fn render_sort_button(&mut self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
-        let order = self.sidebar.order;
+        // Priority first with the Tasks page off sorts as Needs you first.
+        let order = match self.sidebar.order {
+            InboxOrder::Priority if !self.task_workspace_on() => InboxOrder::NeedsYou,
+            order => order,
+        };
         self.render_inbox_menu_button(
             "sort-inbox",
             "arrow.up.arrow.down",
@@ -3827,9 +3844,16 @@ impl Threadbear {
             .event_watch
             .as_ref()
             .filter(|watch| mode == RowMode::Hibernating && !watch.stopped && !t.is_remote());
+        // The thread's most pressing open task, as a pill before the place
+        // (inbox_priority.rs): not on a nested thread's line, a watch's, or
+        // an archived row.
+        let task_pill = (child.is_none() && watch.is_none() && !t.is_archived())
+            .then(|| self.render_row_task_pill(&t.id, cx))
+            .flatten();
         let second_line = h_flex()
             .items_baseline()
             .gap(px(6.))
+            .children(task_pill)
             .child(match (watch, child) {
                 (Some(watch), _) => div()
                     .id(place_id)
@@ -4396,8 +4420,12 @@ impl Threadbear {
         let selected_sub = self.subagent.as_ref();
         let wakes = threadbear_core::inbox::wakes(&self.scheduled.list);
         let mut shown = self.shown_sections(cx, now);
-        let drag_active = self.sidebar.section_drag.is_active();
-        if let Some(preview) = self.sidebar.section_drag.preview_order() {
+        let drag_active = self.sidebar.section_drag.active_on(DragSurface::Threads);
+        if let Some(preview) = self
+            .sidebar
+            .section_drag
+            .preview_order(DragSurface::Threads)
+        {
             let ordered = threadbear_core::section_drag::reorder_sections(
                 std::mem::take(Rc::make_mut(&mut shown)),
                 &preview,
@@ -4562,7 +4590,7 @@ impl Threadbear {
             .iter()
             .map(|g| json!({ "title": g.title, "count": g.len, "folded": !self.sidebar.open_groups.contains(&self.group_fold_key(g)) }))
             .collect();
-        json!({ "mode": "inbox", "sections": sections, "snoozed": snoozed, "archived": archived, "sort": self.sidebar.order.name(), "group": self.sidebar.group.name(), "groups": groups, "loading": !self.sidebar.loaded, "nested": nesting.is_some(), "dragging": self.sidebar.section_drag.dragged_key(), "stickySection": sticky_section, "scrollTop": scroll_top })
+        json!({ "mode": "inbox", "sections": sections, "snoozed": snoozed, "archived": archived, "sort": self.sidebar.order.name(), "group": self.sidebar.group.name(), "groups": groups, "loading": !self.sidebar.loaded, "nested": nesting.is_some(), "dragging": self.sidebar.section_drag.dragged_key(DragSurface::Threads), "stickySection": sticky_section, "scrollTop": scroll_top })
     }
 
     /// `row` as `dump` shows the open thread (`selection`).
@@ -5795,11 +5823,18 @@ pub(crate) fn automation(
                         .menu
                         .as_ref()
                         .ok_or_else(|| format!("no menu showing to pick {title:?}"))?;
-                    let row = m
-                        .rows
-                        .iter()
-                        .find(|r| r.title == title)
-                        .ok_or_else(|| format!("no row {title}"))?;
+                    // "Priority > High": a line in a submenu, by its path.
+                    let mut rows = &m.rows;
+                    let mut found = None;
+                    for part in title.split(" > ") {
+                        let row = rows
+                            .iter()
+                            .find(|r| r.title == part)
+                            .ok_or_else(|| format!("no row {part}"))?;
+                        rows = &row.children;
+                        found = Some(row);
+                    }
+                    let row = found.ok_or_else(|| format!("no row {title}"))?;
                     // `trailing`: the line's button at its right end instead
                     // (the Hibernate presets' "Or if inbox empties").
                     let action = if cmd["trailing"].as_bool() == Some(true) {

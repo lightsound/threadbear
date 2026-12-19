@@ -1431,7 +1431,6 @@ export function taskRouter(local: ProjectTaskStore, link: () => Link | undefined
   return {
     on: () => local.on(),
     workspace: () => local.workspace(),
-    offerSaved: (threadId, text) => local.offerSaved(threadId, text),
     activity: (query) => local.activity(query),
     list: (o) => via('list', [o ?? {}]),
     // No such task comes back as null.

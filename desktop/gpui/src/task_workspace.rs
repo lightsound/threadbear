@@ -1,9 +1,11 @@
 //! The Tasks experiment. All views share the project drawer and its revisioned writes.
+mod calendar;
 mod list;
 
 use crate::app::Threadbear;
 use crate::highlights::{tipped, tipped_as};
-use crate::project_tasks::{status_icon, TaskMenuAction};
+use crate::project_tasks::{status_or_filling, TaskMenuAction};
+use crate::section_drag::{DragSurface, HeadingDrag};
 use crate::sidebar::{MenuAction, MenuRow};
 use crate::style::{self, px};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -14,6 +16,8 @@ use serde_json::{json, Map};
 use std::collections::BTreeSet;
 use threadbear_core::inbox::parse_ms;
 use threadbear_core::project_tasks::{ProjectTask, Status};
+use threadbear_core::task_badge::Rules as BadgeRules;
+use threadbear_core::task_calendar::TaskLayout;
 use threadbear_core::task_view::{self, Counts, Line, Row, Show, TaskGroup, TaskSort};
 
 /// A switch in the Tasks page's filter menu.
@@ -43,6 +47,8 @@ pub(crate) enum Filter {
     #[default]
     All,
     NeedsYou,
+    /// What the Tasks button's badge counts (`task_badge::Rules`).
+    Pressing,
     Next,
     Backlog,
     Unfiled,
@@ -51,16 +57,29 @@ pub(crate) enum Filter {
 }
 
 impl Workspace {
-    pub(crate) fn matches(&self, task: &ProjectTask, status: Status) -> bool {
-        self.filter.matches(task, status)
+    pub(crate) fn matches(
+        &self,
+        task: &ProjectTask,
+        status: Status,
+        pressing: &BadgeRules,
+    ) -> bool {
+        self.filter.matches(task, status, pressing)
     }
 }
 
 impl Filter {
-    pub(crate) fn matches(&self, task: &ProjectTask, status: Status) -> bool {
+    pub(crate) fn matches(
+        &self,
+        task: &ProjectTask,
+        status: Status,
+        pressing: &BadgeRules,
+    ) -> bool {
         match self {
             Self::All => true,
             Self::NeedsYou => status == Status::NeedsYou,
+            Self::Pressing => {
+                pressing.matches(task, status, threadbear_core::task_capture::today())
+            }
             Self::Next => task.workspace_group(status) == "Up next",
             Self::Backlog => task.workspace_group(status) == "Backlog",
             Self::Unfiled => task.memberships().is_empty(),
@@ -73,6 +92,7 @@ impl Filter {
         match self {
             Self::All => "All tasks",
             Self::NeedsYou => "Needs you",
+            Self::Pressing => "Pressing",
             Self::Next => "Up next",
             Self::Backlog => "Backlog",
             Self::Unfiled => "No project",
@@ -87,8 +107,13 @@ impl Filter {
 pub(crate) struct Workspace {
     pub(crate) filter: Filter,
     projects_folded: bool,
-    /// Status columns in place of the list.
-    board: bool,
+    tags_folded: bool,
+    /// The month the calendar shows, as its first day. None is this month.
+    month: Option<threadbear_core::task_capture::NaiveDate>,
+    /// The calendar's tasks with no due date, and those due before the
+    /// month, opened over it.
+    undated_open: bool,
+    earlier_open: bool,
     quick: Option<Entity<crate::task_capture::TaskCapture>>,
     tags: Option<(String, Vec<String>, Entity<InputState>, Subscription)>,
     pub(crate) seen: BTreeSet<String>,
@@ -255,9 +280,83 @@ impl Threadbear {
         rows
     }
 
-    fn task_project_heading(&mut self, count: usize, cx: &mut Context<Self>) -> AnyElement {
+    /// The Projects heading, with its filter and sort buttons (hidden while
+    /// a heading is being dragged).
+    fn task_project_heading(
+        &mut self,
+        count: usize,
+        drag: Option<HeadingDrag>,
+        dragging: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let p = crate::sidebar::palette(cx);
-        let actions = h_flex()
+        let actions = (!dragging).then(|| self.task_project_actions(&p, cx));
+        self.section_heading_inner(
+            "task-projects",
+            "Projects",
+            "folder",
+            count,
+            self.tasks.page.projects_folded || dragging,
+            true,
+            actions,
+            drag,
+            &p,
+            |this, cx| {
+                this.tasks.page.projects_folded = !this.tasks.page.projects_folded;
+                cx.notify();
+            },
+            cx,
+        )
+    }
+
+    fn task_tag_heading(
+        &mut self,
+        count: usize,
+        drag: Option<HeadingDrag>,
+        dragging: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = crate::sidebar::palette(cx);
+        self.section_heading_inner(
+            "task-tags",
+            "Tags",
+            "tag",
+            count,
+            self.tasks.page.tags_folded || dragging,
+            true,
+            None,
+            drag,
+            &p,
+            |this, cx| {
+                this.tasks.page.tags_folded = !this.tasks.page.tags_folded;
+                cx.notify();
+            },
+            cx,
+        )
+    }
+
+    /// The Tasks sidebar's sections below its fixed views, in Mike's order:
+    /// Projects always, Tags once a task has one.
+    pub(crate) fn task_sections_shown(&self) -> Vec<&'static str> {
+        let any_tags = self
+            .tasks
+            .by_project
+            .values()
+            .flatten()
+            .any(|t| !t.tags.is_empty());
+        self.settings
+            .task_section_order()
+            .into_iter()
+            .filter(|key| *key != "tags" || any_tags)
+            .collect()
+    }
+
+    fn task_project_actions(
+        &mut self,
+        p: &crate::sidebar::Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        h_flex()
             .flex_none()
             .items_start()
             .gap(px(6.))
@@ -268,7 +367,7 @@ impl Threadbear {
                 self.settings.saved.task_project_filter.unwrap_or_default() != ProjectFilter::All,
                 Default::default(),
                 Self::task_project_filter_menu,
-                &p,
+                p,
                 cx,
             ))
             .child(self.render_inbox_menu_button(
@@ -279,24 +378,10 @@ impl Threadbear {
                     != ProjectSort::ProjectOrder,
                 Default::default(),
                 Self::task_project_sort_menu,
-                &p,
+                p,
                 cx,
-            ));
-        self.section_heading(
-            "task-projects",
-            "Projects",
-            "folder",
-            count,
-            self.tasks.page.projects_folded,
-            true,
-            Some(actions.into_any_element()),
-            &p,
-            |this, cx| {
-                this.tasks.page.projects_folded = !this.tasks.page.projects_folded;
-                cx.notify();
-            },
-            cx,
-        )
+            ))
+            .into_any_element()
     }
 }
 
@@ -328,7 +413,48 @@ impl Threadbear {
 
     pub(crate) fn render_task_filters(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let projects = self.task_project_rows();
-        let project_heading = self.task_project_heading(projects.len(), cx);
+        let tags = self
+            .tasks
+            .by_project
+            .values()
+            .flatten()
+            .flat_map(|t| t.tags.iter().cloned())
+            .collect::<BTreeSet<_>>();
+        // Projects and Tags, in the order their headings were dragged into
+        // (section_drag.rs). While one is dragged they all fold, and its
+        // place is the dashed slot.
+        let drag = &self.sidebar.section_drag;
+        let dragging = drag.active_on(DragSurface::Tasks);
+        let dragged = drag.dragged_key(DragSurface::Tasks);
+        let order = drag
+            .preview_order(DragSurface::Tasks)
+            .unwrap_or_else(|| self.settings.task_section_order());
+        let shown = self.task_sections_shown();
+        let draggable = shown.len() > 1;
+        let p = crate::sidebar::palette(cx);
+        let mut headings = Vec::new();
+        for key in order.into_iter().filter(|k| shown.contains(k)) {
+            let (title, symbol, count) = match key {
+                "projects" => ("Projects", "folder", projects.len()),
+                _ => ("Tags", "tag", tags.len()),
+            };
+            let heading_drag = draggable.then_some(HeadingDrag {
+                surface: DragSurface::Tasks,
+                key,
+                title,
+                symbol,
+                count,
+            });
+            let heading = if dragged == Some(key) {
+                self.render_section_drag_slot(&p)
+            } else if key == "projects" {
+                self.task_project_heading(count, heading_drag, dragging, cx)
+            } else {
+                self.task_tag_heading(count, heading_drag, dragging, cx)
+            };
+            headings.push((key, heading));
+        }
+        let pressing = self.task_badge_rules();
         let tasks = self
             .tasks
             .by_project
@@ -336,10 +462,6 @@ impl Threadbear {
             .flatten()
             .map(|t| (t, self.task_status(t)))
             .collect::<Vec<_>>();
-        let tags = tasks
-            .iter()
-            .flat_map(|(t, _)| t.tags.iter())
-            .collect::<BTreeSet<_>>();
         let mut rows = v_flex().w_full().p(px(10.)).gap(px(3.));
         let counted_row = |filter: Filter, icon: &'static str, count: usize| {
             let label = filter.label(self);
@@ -387,39 +509,44 @@ impl Threadbear {
         let row = |filter: Filter, icon: &'static str| {
             let count = tasks
                 .iter()
-                .filter(|(task, status)| filter.matches(task, *status))
+                .filter(|(task, status)| filter.matches(task, *status, &pressing))
                 .filter(|(task, _)| closed || !task.state.closed())
                 .count();
             counted_row(filter, icon, count)
         };
-        let heading = |title: &'static str| {
-            div()
-                .pt(px(14.))
-                .px(px(8.))
-                .pb(px(4.))
-                .text_size(px(style::size::LABEL))
-                .text_color(style::secondary_text(cx))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(title)
-        };
         rows = rows
             .child(row(Filter::All, "checklist"))
             .child(row(Filter::NeedsYou, "questionmark.circle"))
+            .child(row(Filter::Pressing, "flame"))
             .child(row(Filter::Next, "arrow.right.circle"))
             .child(row(Filter::Backlog, "tray"))
-            .child(row(Filter::Unfiled, "square"))
-            .child(project_heading);
-        if !self.tasks.page.projects_folded {
-            for (id, total) in projects {
-                rows = rows.child(counted_row(Filter::Project(id), "folder", total));
+            .child(row(Filter::Unfiled, "square"));
+        let mut sections = v_flex()
+            .relative()
+            .w_full()
+            .child(self.sidebar.section_drag.viewport_marker());
+        for (key, heading) in headings {
+            let mut section = v_flex().w_full().gap(px(3.)).child(heading);
+            if dragging {
+                // Folded into the compact stack the drag moves through.
+            } else if key == "projects" {
+                if !self.tasks.page.projects_folded {
+                    for (id, total) in &projects {
+                        section = section.child(counted_row(
+                            Filter::Project(id.clone()),
+                            "folder",
+                            *total,
+                        ));
+                    }
+                }
+            } else if !self.tasks.page.tags_folded {
+                for tag in &tags {
+                    section = section.child(row(Filter::Tag(tag.clone()), "tag"));
+                }
             }
+            sections = sections.child(section);
         }
-        if !tags.is_empty() {
-            rows = rows.child(heading("Tags"));
-            for tag in tags {
-                rows = rows.child(row(Filter::Tag(tag.clone()), "tag"));
-            }
-        }
+        rows = rows.child(sections);
         v_flex()
             .size_full()
             .child(
@@ -466,6 +593,24 @@ impl Threadbear {
 
     fn task_group(&self) -> TaskGroup {
         self.settings.saved.task_group.unwrap_or_default()
+    }
+
+    fn task_layout(&self) -> TaskLayout {
+        self.settings.saved.task_layout.unwrap_or_default()
+    }
+
+    fn task_layout_menu(&self) -> Vec<MenuRow> {
+        let selected = self.task_layout();
+        std::iter::once(MenuRow::heading("Lay tasks out as"))
+            .chain(TaskLayout::ALL.into_iter().map(|layout| {
+                MenuRow::item(
+                    layout.title(),
+                    layout.symbol(),
+                    MenuAction::ProjectTask(TaskMenuAction::LayTasksOut(layout)),
+                )
+                .checked(layout == selected)
+            }))
+            .collect()
     }
 
     fn task_sort_menu(&self) -> Vec<MenuRow> {
@@ -591,11 +736,22 @@ impl Threadbear {
             .into_any_element()
     }
 
-    /// The icons beside the add box: what shows, the sort, the grouping, and
-    /// the board.
+    /// The icons beside the add box: what shows, the sort, the grouping (the
+    /// list's own: columns go by status and the calendar by day), and the
+    /// layout.
     fn render_task_tools(&self, cx: &mut Context<Self>) -> AnyElement {
         let (show, sort, group) = (self.task_show(), self.task_sort(), self.task_group());
-        let board = self.tasks.page.board;
+        let layout = self.task_layout();
+        let grouping = (layout == TaskLayout::List).then(|| {
+            self.render_task_menu_tool(
+                "task-group",
+                "rectangle.3.group",
+                "Group tasks".into(),
+                group != TaskGroup::default(),
+                Self::task_group_menu,
+                cx,
+            )
+        });
         h_flex()
             .flex_none()
             .gap(px(2.))
@@ -615,32 +771,15 @@ impl Threadbear {
                 Self::task_sort_menu,
                 cx,
             ))
+            .children(grouping)
             .child(self.render_task_menu_tool(
-                "task-group",
-                "rectangle.3.group",
-                "Group tasks".into(),
-                group != TaskGroup::default(),
-                Self::task_group_menu,
+                "task-layout",
+                layout.symbol(),
+                "Lay tasks out as a list, columns or a calendar".into(),
+                layout != TaskLayout::default(),
+                Self::task_layout_menu,
                 cx,
             ))
-            .child(
-                self.render_task_tool(
-                    "task-board",
-                    "square.grid.2x2",
-                    if board {
-                        "Show the task list"
-                    } else {
-                        "Show task columns"
-                    }
-                    .into(),
-                    board,
-                    cx,
-                )
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.tasks.page.board = !this.tasks.page.board;
-                    cx.notify();
-                })),
-            )
             .into_any_element()
     }
 
@@ -653,7 +792,7 @@ impl Threadbear {
         cx: &Context<Self>,
     ) -> AnyElement {
         let (task, status) = (line.task, line.status);
-        let board = self.tasks.page.board;
+        let board = self.task_layout() == TaskLayout::Columns;
         let selected = self
             .tasks
             .active_drawer
@@ -668,6 +807,10 @@ impl Threadbear {
             })
             .when(task.state.closed() && fold.depth > 0, |el| {
                 el.line_through()
+            })
+            // A better title is on its way from the model.
+            .when(task.filling("title"), |el| {
+                el.text_color(style::faint_text(cx)).italic()
             })
             .child(task.title.clone());
         let content = if board {
@@ -795,8 +938,12 @@ impl Threadbear {
                 div()
                     .id("status")
                     .flex_none()
-                    .child(status_icon(status, cx)),
-                task.workspace_group(status).to_owned(),
+                    .child(status_or_filling(task, status, cx)),
+                if task.auto_filling.is_empty() {
+                    task.workspace_group(status).to_owned()
+                } else {
+                    "Filling in from what you wrote".to_owned()
+                },
                 Role::Image,
             ))
             .child(content);
@@ -827,6 +974,12 @@ impl Threadbear {
                     .child(when),
             ),
         );
+        // On the calendar, a row drags onto a day to be due then.
+        if self.task_layout() == TaskLayout::Calendar {
+            row = row.on_drag(self.task_drag_pill(task, status), |drag, _, _, cx| {
+                cx.new(|_| drag.clone())
+            });
+        }
         tipped(row, format!("Open task {}", task.title))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.open_workspace_task(&id, window, cx)
@@ -907,7 +1060,7 @@ impl Threadbear {
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
         // Columns hold cards, which don't unfold.
-        if self.tasks.page.board {
+        if self.task_layout() == TaskLayout::Columns {
             let card =
                 |line: &Line| self.render_workspace_task(line, section, sort, Fold::default(), cx);
             return lines.iter().map(card).collect();
@@ -974,7 +1127,6 @@ impl Threadbear {
     pub(crate) fn reveal_ready_tasks(&mut self) {
         if self.has_unread_tasks() {
             self.tasks.page.filter = Filter::All;
-            self.tasks.page.board = false;
         }
     }
 
@@ -1082,7 +1234,8 @@ impl Threadbear {
         if !self.task_workspace_on() {
             return div().into_any_element();
         }
-        let board = self.tasks.page.board;
+        let layout = self.task_layout();
+        let board = layout == TaskLayout::Columns;
         let (show, sort) = (self.task_show(), self.task_sort());
         let group = if board {
             TaskGroup::Status
@@ -1099,6 +1252,7 @@ impl Threadbear {
             })
             .clone();
         let ready = self.render_ready_tasks(cx);
+        let pressing = self.task_badge_rules();
         let counts = {
             let here: Vec<_> = self
                 .tasks
@@ -1106,7 +1260,7 @@ impl Threadbear {
                 .values()
                 .flatten()
                 .map(|t| (t, self.task_status(t)))
-                .filter(|(t, s)| self.tasks.page.matches(t, *s))
+                .filter(|(t, s)| self.tasks.page.matches(t, *s, &pressing))
                 .collect();
             task_view::counts(&here, crate::now_ms())
         };
@@ -1129,7 +1283,7 @@ impl Threadbear {
         let matching: Vec<_> = all
             .iter()
             .copied()
-            .filter(|(t, s)| self.tasks.page.matches(t, *s) && !self.is_ready_task(t))
+            .filter(|(t, s)| self.tasks.page.matches(t, *s, &pressing) && !self.is_ready_task(t))
             .collect();
         let hidden = if show.closed {
             0
@@ -1143,6 +1297,8 @@ impl Threadbear {
             .map(|p| (p.id.clone(), p.title.clone()))
             .collect();
         let lines = task_view::lines(&matching, &all, show, sort);
+        let calendar = (layout == TaskLayout::Calendar)
+            .then(|| self.render_task_calendar(&matching, &all, &lines, (sort, show), cx));
         let empty = lines.is_empty();
         let mut sections = task_view::sections(lines, group, &projects);
         if board {
@@ -1158,7 +1314,7 @@ impl Threadbear {
         } else {
             v_flex().w_full()
         };
-        if empty && hidden == 0 && ready.is_none() {
+        if calendar.is_none() && empty && hidden == 0 && ready.is_none() {
             rows = rows.child(
                 div()
                     .p(px(16.))
@@ -1166,7 +1322,7 @@ impl Threadbear {
                     .child("No tasks here yet"),
             );
         }
-        for section in &sections {
+        for section in sections.iter().filter(|_| calendar.is_none()) {
             let mut column = v_flex()
                 .flex_none()
                 .when(board, |el| el.w(px(272.)).gap(px(6.)))
@@ -1274,7 +1430,7 @@ impl Threadbear {
                     .pb(px(16.))
                     .children(undo)
                     .children(ready)
-                    .child(rows)
+                    .child(calendar.unwrap_or_else(|| rows.into_any_element()))
                     .children(closed),
             )
             .into_any_element()
@@ -1443,7 +1599,7 @@ impl Threadbear {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_tags, Filter, ProjectFilter, ProjectStats};
+    use super::{parse_tags, BadgeRules, Filter, ProjectFilter, ProjectStats};
     use serde_json::json;
     use threadbear_core::project_tasks::decode_list;
     use threadbear_core::project_tasks::Status;
@@ -1455,13 +1611,25 @@ mod tests {
             "title":"Test","state":"todo","tags":["Design"],"list":"Up next"
         }]));
         let task = &tasks[0];
-        assert!(Filter::Next.matches(task, Status::Todo));
-        assert!(!Filter::Next.matches(task, Status::Doing));
-        assert!(Filter::NeedsYou.matches(task, Status::NeedsYou));
-        assert!(Filter::Project("also".to_owned()).matches(task, Status::Todo));
-        assert!(!Filter::Project("old".to_owned()).matches(task, Status::Todo));
-        assert!(Filter::Tag("Design".to_owned()).matches(task, Status::Todo));
-        assert!(!Filter::Unfiled.matches(task, Status::Todo));
+        assert!(Filter::Next.matches(task, Status::Todo, &BadgeRules::default()));
+        assert!(!Filter::Next.matches(task, Status::Doing, &BadgeRules::default()));
+        assert!(Filter::NeedsYou.matches(task, Status::NeedsYou, &BadgeRules::default()));
+        assert!(Filter::Project("also".to_owned()).matches(
+            task,
+            Status::Todo,
+            &BadgeRules::default()
+        ));
+        assert!(!Filter::Project("old".to_owned()).matches(
+            task,
+            Status::Todo,
+            &BadgeRules::default()
+        ));
+        assert!(Filter::Tag("Design".to_owned()).matches(
+            task,
+            Status::Todo,
+            &BadgeRules::default()
+        ));
+        assert!(!Filter::Unfiled.matches(task, Status::Todo, &BadgeRules::default()));
     }
 
     #[test]

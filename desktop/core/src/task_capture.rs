@@ -141,10 +141,21 @@ pub enum DuePreset {
     Weekend,
     /// Next Monday.
     NextWeek,
+    /// Two weeks from today.
+    TwoWeeks,
+    /// The last day of this month (today when today is that day).
+    EndOfMonth,
 }
 
 impl DuePreset {
-    pub const ALL: [Self; 4] = [Self::Today, Self::Tomorrow, Self::Weekend, Self::NextWeek];
+    pub const ALL: [Self; 6] = [
+        Self::Today,
+        Self::Tomorrow,
+        Self::Weekend,
+        Self::NextWeek,
+        Self::TwoWeeks,
+        Self::EndOfMonth,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -152,6 +163,8 @@ impl DuePreset {
             Self::Tomorrow => "Tomorrow",
             Self::Weekend => "This weekend",
             Self::NextWeek => "Next week",
+            Self::TwoWeeks => "In 2 weeks",
+            Self::EndOfMonth => "End of month",
         }
     }
 
@@ -172,6 +185,15 @@ impl DuePreset {
             Self::Tomorrow => today + Duration::days(1),
             Self::Weekend => today + Duration::days(days_to(Weekday::Sat)),
             Self::NextWeek => today + Duration::days(days_to(Weekday::Mon)),
+            Self::TwoWeeks => today + Duration::days(14),
+            Self::EndOfMonth => {
+                let (y, m) = if today.month() == 12 {
+                    (today.year() + 1, 1)
+                } else {
+                    (today.year(), today.month() + 1)
+                };
+                NaiveDate::from_ymd_opt(y, m, 1).map_or(today, |first| first - Duration::days(1))
+            }
         }
     }
 }
@@ -450,6 +472,15 @@ mod tests {
         assert_eq!(DuePreset::Weekend.date(d(12, 19)), d(12, 26));
         // On a Monday next week is the following Monday.
         assert_eq!(DuePreset::NextWeek.date(d(12, 21)), d(12, 28));
+        assert_eq!(DuePreset::TwoWeeks.date(wed), d(12, 30));
+        assert_eq!(DuePreset::EndOfMonth.date(wed), d(12, 31));
+        // On the last day of a month, end of month is today.
+        assert_eq!(DuePreset::EndOfMonth.date(d(12, 31)), d(12, 31));
+        let feb = NaiveDate::from_ymd_opt(2028, 2, 3).unwrap();
+        assert_eq!(
+            DuePreset::EndOfMonth.date(feb),
+            NaiveDate::from_ymd_opt(2028, 2, 29).unwrap()
+        );
         assert_eq!(due_label(d(12, 21), wed), "Mon 21 Dec");
         assert_eq!(due_label(d(12, 17), wed), "Tomorrow");
     }

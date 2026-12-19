@@ -2961,8 +2961,15 @@ impl Threadbear {
         // Nested threads (nested.rs) only with the experiment on, and not
         // while searching: a search lists what it found, each on its own row.
         let nested = query.is_empty() && self.nested_threads_on();
+        // Priority first sorts by each thread's task (inbox_priority.rs):
+        // worked out again when a task or the day changes.
+        let priority = (self.sidebar.order == inbox::InboxOrder::Priority)
+            .then(|| self.thread_task_index())
+            .flatten();
+        let tasks_key = priority.as_ref().map(|i| i.key);
         if let Some(c) = self.sections_cache.borrow().as_ref() {
             if c.changes == changes
+                && c.tasks_key == tasks_key
                 && c.outbox == outbox
                 && c.query == query
                 && c.order == self.sidebar.order
@@ -2996,10 +3003,16 @@ impl Threadbear {
         let nesting =
             nested.then(|| Rc::new(threadbear_core::nested::Nesting::build(all(), now, &wakes)));
         let shown = all().filter(|t| query.is_empty() || inbox::matches(t, &query));
-        let sections = match &nesting {
-            Some(n) => inbox::sections_nested(shown, now, self.sidebar.order, &wakes, n),
-            None => inbox::sections_ordered(shown, now, self.sidebar.order, &wakes),
-        };
+        let no_tiers = HashMap::new();
+        let tiers = priority.as_ref().map(|i| &*i.tiers).unwrap_or(&no_tiers);
+        let sections = inbox::sections_prioritized(
+            shown,
+            now,
+            self.sidebar.order,
+            &wakes,
+            nesting.as_deref(),
+            tiers,
+        );
         let mut sections =
             threadbear_core::section_drag::reorder_sections(sections, &self.sidebar.section_order);
         // The Inbox's rows gathered into groups (not while searching: a search
@@ -3044,8 +3057,15 @@ impl Threadbear {
             .filter(|at| *at > now)
             .min()
             .unwrap_or(i64::MAX);
+        // And at midnight, when a task due tomorrow is due today.
+        let until = if priority.is_some() {
+            until.min(crate::inbox_priority::next_midnight_ms())
+        } else {
+            until
+        };
         *self.sections_cache.borrow_mut() = Some(SectionsCache {
             changes,
+            tasks_key,
             outbox,
             query,
             order: self.sidebar.order,
@@ -3483,6 +3503,8 @@ impl Threadbear {
 /// What `shown_sections` last worked out, and from what.
 struct SectionsCache {
     changes: u64,
+    /// The task index it sorted by, under Priority first.
+    tasks_key: Option<crate::inbox_priority::IndexKey>,
     /// `thread::outbox_changes` when they were worked out.
     outbox: u64,
     query: String,

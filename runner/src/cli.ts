@@ -29,9 +29,12 @@ import { WORKER_ENV, detachable, landInBackground, landWorker } from './land-det
 import { activityCommand } from './activity.ts';
 import { runnerKeysCommand } from './runner-keys.ts';
 import { pickRunner } from './moves.ts';
+import { formatArchiveLimits, parseSize, type ArchiveLimits } from './archive-limits.ts';
 import { staleRelease, readRelease } from './release.ts';
 import { recordLandedMain } from './main-vouch.ts';
 import { untrustedGit } from './safe-git.ts';
+import { COUNCIL_LABEL, COUNCIL_NO_LAND } from './council.ts';
+import { folderCopiesRoot } from './folder-copy.ts';
 
 // As the runner does (main.ts): on Windows a program named without a path
 // is never taken from the folder tb runs in, as `tb land` runs git and gh in
@@ -131,6 +134,7 @@ const HELP = `tb: talk to the Threadbear runner
   tb answer <threadId> <approvalId> "answer"
   tb snooze <threadId> <ISO time or 30m, 2h, 1d, or restart>
   tb archive <threadId>      tb unarchive <threadId> [--wrong-hide]
+  tb archive limits [<size>|default]  the archive's text limit in Convex (the main Mac's to set, e.g. 10G)
   tb move <threadId> <folder>
   tb move <threadId> --to <runner> [--cwd DIR] [--account ID] [--preview]
                                   moves the thread whole to another of your machines
@@ -338,6 +342,11 @@ async function main(argv: string[]): Promise<number> {
   // In a process of its own, which a time limit stopping this tb can't
   // reach once its check has started (land-detach.ts).
   if (cmd === 'land') {
+    // Never from a council seat's copy of a folder (runner/council.ts).
+    if (isInside(realpath(process.cwd()), realpath(folderCopiesRoot(cfg.home)))) {
+      console.error(COUNCIL_NO_LAND);
+      return 1;
+    }
     const dryRun = Boolean(values['dry-run']);
     const allowFormat = typeof values['allow-format'] === 'string' ? values['allow-format'] : undefined;
     const full = Boolean(values.full);
@@ -432,6 +441,8 @@ async function resolveLandTarget(
   let notThreads = '';
   if (threadId) {
     const t = threadSummary ?? (await threadFromRunner(cfg, threadId));
+    // A council's seat or chair, wherever it has wandered to.
+    if (t?.startedBy?.kind === 'thread' && t.startedBy.label === COUNCIL_LABEL) return { error: COUNCIL_NO_LAND };
     if (t?.worktree) {
       const top = await checkoutTop(here);
       // Git finding no checkout where a folder above has a .git (unreadable,
@@ -859,6 +870,15 @@ async function run(client: RunnerClient, cmd: string, args: string[], f: Flags):
     }
     case 'archive':
     case 'unarchive': {
+      // tb archive limits [size|default]: the archive's text limit in Convex (the owner's; API 152).
+      if (cmd === 'archive' && args[0] === 'limits') {
+        const v = args[1];
+        const text = v === undefined ? undefined : /^default$/i.test(v) ? null : parseSize(v);
+        if (text === undefined && v !== undefined) throw new Error('usage: tb archive limits [<size>|default], a size such as 450M or 10G');
+        const r = await client.call<{ limits: ArchiveLimits }>('archive.limits', text === undefined ? {} : { text });
+        console.log(formatArchiveLimits(r.limits));
+        return 0;
+      }
       const id = await resolveId(client, args[0]);
       if (cmd === 'archive') notSelf(id, STOPS_SELF);
       // Run from a thread (its agent), it's the agent archiving or bringing

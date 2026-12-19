@@ -146,7 +146,20 @@ impl Threadbear {
             .when(!task.tags.is_empty(), |el| {
                 el.child(render_tags(&task.tags, cx))
             })
-            .child(self.render_list_project(task, cx))
+            .when(task.tags.is_empty() && task.filling("tags"), |el| {
+                el.child(crate::project_tasks::filling_bar(
+                    SharedString::from(format!("task-filling-tags-{}", task.id)),
+                    64.,
+                    crate::project_tasks::filling_look(cx),
+                ))
+            })
+            // A guess the model may still change: faint until it answers.
+            .child(
+                div()
+                    .min_w_0()
+                    .when(task.filling("projects"), |el| el.opacity(0.45))
+                    .child(self.render_list_project(task, cx)),
+            )
             .child(date);
         // Let the actual space in the dock decide where the labels go, including
         // when a drawer opens or a subtask is several levels deep.

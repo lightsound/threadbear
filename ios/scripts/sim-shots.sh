@@ -48,9 +48,15 @@ shot question -ThreadbearOpen a2
 shot reply -ThreadbearOpen a3
 shot running -ThreadbearOpen a5
 shot folded -ThreadbearOpen a8
+shot notes -ThreadbearNotes -ThreadbearOpen notes
+shot notes-open -ThreadbearNotes -ThreadbearOpen notes -ThreadbearNotesOpen
 shot done-tasks -ThreadbearOpen a4
+shot save-task-row -ThreadbearOpen a4 -ThreadbearTaskWorkspace
+shot save-task -ThreadbearOpen a4 -ThreadbearTaskWorkspace -ThreadbearSaveTask
+shot saved-task -ThreadbearOpen a4 -ThreadbearTaskWorkspace -ThreadbearSavedTask
 shot project -ThreadbearProject p_garden
 shot tasks -ThreadbearTasks
+shot new-task -ThreadbearTaskWorkspace -ThreadbearNewTask -ThreadbearNewTaskText "Get the bike brakes fixed this weekend, they're rubbing on the back wheel. Pretty urgent"
 shot tasks-grouped -ThreadbearTasks -taskGroup status -taskShowClosed YES
 shot december -ThreadbearOpen a5 -ThreadbearBearDate 2026-12-24T12:00
 shot dictating -ThreadbearOpen a3 -ThreadbearDictating
@@ -62,4 +68,5 @@ shot pictures -ThreadbearPictures -ThreadbearOpen pics
 shot review -ThreadbearOpen a3 -ThreadbearReview
 shot share -ThreadbearOpen a1 -ThreadbearShare
 shot new-thread -ThreadbearCompose "Add a dark mode to the garden planner, matching the system setting"
+shot new-thread-dictating -ThreadbearCompose "Add a dark mode to the garden planner" -ThreadbearDictating
 shot pair --unpaired

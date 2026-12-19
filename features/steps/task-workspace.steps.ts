@@ -4,8 +4,24 @@ import type { ThreadbearWorld } from '../support/world.ts';
 
 type Label = { label: string };
 
-Then(/^New task has even gaps around Save and (no|all five) shortcut badges$/, async function (this: ThreadbearWorld, count: string) {
-  const expected = count === 'no' ? '' : '⌘⇧P ⌘⇧O ⌘⇧L ⌘⇧D ⌘⇧K';
+When('I click Save task in the New task dialog', async function (this: ThreadbearWorld) {
+  // The dialog slides in independently of the panels. Click just once,
+  // after two successive frames agree where the button is.
+  const tip = 'Save without starting a thread';
+  let previous: string | undefined;
+  await this.until('Save task to stop moving', async () => {
+    const labels = JSON.parse(await this.app.do({ cmd: 'labels' })) as (Label & { x: number; y: number })[];
+    const save = labels.find(item => item.label === tip);
+    const point = save && `${save.x},${save.y}`;
+    const settled = point !== undefined && point === previous;
+    previous = point;
+    return settled;
+  });
+  await this.app.do({ cmd: 'click', tip });
+});
+
+Then(/^New task has even gaps around Save and (no|all six) shortcut badges$/, async function (this: ThreadbearWorld, count: string) {
+  const expected = count === 'no' ? '' : '⌘⇧B ⌘⇧P ⌘⇧O ⌘⇧L ⌘⇧D ⌘⇧K';
   const { above, below, keys } = JSON.parse(await this.app.do({ cmd: 'task-capture-layout' })) as {
     above: number; below: number; keys: string[];
   };
@@ -62,6 +78,43 @@ Then('the task {string} was saved to be titled in the background, with {string} 
   });
 });
 
+When('the small model fills in {string} as {word} priority, due {string}', async function (this: ThreadbearWorld, title: string, priority: string, due: string) {
+  okValue(await this.app.do({ cmd: 'mock', method: 'taskAutoFilled', params: { title, fields: { priority, due } } }));
+});
+
+/** The Mac's local date `days` from today, as the wire writes a due day. */
+function localDay(days: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+Then('the task {string} was saved due tomorrow', async function (this: ThreadbearWorld, title: string) {
+  const want = localDay(1);
+  await this.until(`"${title}" saved due ${want}`, async () => {
+    const response = await this.app.do({ cmd: 'mock', method: 'taskByTitle', params: { title } });
+    const { task } = JSON.parse(okValue(response)) as { task?: { due?: string | null } };
+    return task?.due === want;
+  });
+});
+
+Then('the task {string} was saved with no due date', async function (this: ThreadbearWorld, title: string) {
+  await this.until(`"${title}" saved with no due date`, async () => {
+    const response = await this.app.do({ cmd: 'mock', method: 'taskByTitle', params: { title } });
+    const { task } = JSON.parse(okValue(response)) as { task?: { due?: string | null } };
+    return task !== undefined && (task.due === undefined || task.due === null);
+  });
+});
+
+Then('the task {string} was saved with {string} left on automatic', async function (this: ThreadbearWorld, title: string, fields: string) {
+  await this.until(`"${title}" saved with ${fields} on automatic`, async () => {
+    const response = await this.app.do({ cmd: 'mock', method: 'taskByTitle', params: { title } });
+    const { task } = JSON.parse(okValue(response)) as { task?: { autoFields?: string[] } };
+    return (task?.autoFields ?? []).join(' ') === fields;
+  });
+});
+
 Then('the project {string} appears before {string} in the Tasks sidebar', async function (this: ThreadbearWorld, first: string, second: string) {
   await this.until('project order in Tasks', async () => {
     const labels = JSON.parse(await this.app.do({ cmd: 'labels' })) as Label[];
@@ -70,9 +123,15 @@ Then('the project {string} appears before {string} in the Tasks sidebar', async 
   });
 });
 
-// A done card whose follow-ups are the ones given: a "Track: " one is a
-// task the agent offers to keep (docs/protocol/task-workspace.md, "Offers on
-// the done card").
+// A section heading's fold button is "Hide X" open and "Show X" folded.
+Then('the Tasks sidebar\'s {string} heading comes before {string}', async function (this: ThreadbearWorld, first: string, second: string) {
+  await this.until(`${first} heading before ${second} in Tasks`, async () => {
+    const labels = JSON.parse(await this.app.do({ cmd: 'labels' })) as Label[];
+    const index = (name: string) => labels.findIndex(item => item.label === `Hide ${name}` || item.label === `Show ${name}`);
+    return index(first) >= 0 && index(second) >= 0 && index(first) < index(second);
+  });
+});
+
 // An agent's subtask nobody has touched for two weeks sinks into its
 // parent's quiet line on the Tasks page.
 Given('nobody has touched the task {string} for {int} days', async function (this: ThreadbearWorld, title: string, daysAgo: number) {

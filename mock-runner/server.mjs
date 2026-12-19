@@ -568,7 +568,6 @@ function mockExperiments() {
     // Agent Archive in the sidebar's search, with TB_MOCK_ARCHIVE (ARCHIVE_SESSIONS).
     ...(process.env.TB_MOCK_ARCHIVE ? ['archive'] : []),
     ...(process.env.TB_MOCK_SVG_PREVIEWS ? ['svgPreviews'] : []),
-    ...(process.env.TB_MOCK_SEND_FAST ? ['sendFastOnce'] : []),
   ];
 }
 
@@ -2085,6 +2084,26 @@ async function dispatch(client, method, p) {
       broadcast('tasks.updated', { projectId: task.projectId, tasks: tasksOf(task.projectId) });
       return { task };
     }
+    case 'mock.taskAutoFilled': {
+      // The small model filled these fields from what was typed, as the
+      // real runner's task-autofill.ts does after a save.
+      const task = tasksOf().find((x) => x.title === p.title);
+      if (!task) throw rpcError(-32602, `No task ${p.title}.`);
+      Object.assign(task, p.fields);
+      task.autoFilled = Object.keys(p.fields).map((k) => (k === 'projectIds' ? 'projects' : k));
+      broadcast('tasks.updated', { projectId: task.projectId, tasks: tasksOf(task.projectId) });
+      return { task };
+    }
+    case 'mock.taskAutoFilling': {
+      // The model is still filling these fields in (`autoFilling`), as the
+      // real runner says from the save until it answers; [] says it has.
+      const task = tasksOf().find((x) => x.title === p.title);
+      if (!task) throw rpcError(-32602, `No task ${p.title}.`);
+      if (Array.isArray(p.fields) && p.fields.length) task.autoFilling = [...p.fields];
+      else delete task.autoFilling;
+      broadcast('tasks.updated', { projectId: task.projectId, tasks: tasksOf(task.projectId) });
+      return { task };
+    }
     case 'mock.taskClosing': {
       // An agent in `threadId` finished this task of the user's: it waits,
       // ticked, to close when they archive that thread.
@@ -3363,6 +3382,25 @@ async function dispatch(client, method, p) {
         persist(id, { type: 'assistant.text', itemId: `wake_${i}`, text: turn.reply, ts: at(clock + 3) }, turnId);
         persist(id, { type: 'turn.completed', turnId, outcome: 'completed', durationMs: 5000, ts: at(clock + 5) }, turnId);
       }
+      setStatus(id, 'idle');
+      return { thread: t.summary };
+    }
+    case 'mock.scheduleWake': {
+      // A thread its agent put to sleep until its PR watch ran, then woken
+      // by the watch's message, whose check printed tab-separated fields
+      // (thread 9390dd2c, 18 Dec 2026): the folded line drew the fields as
+      // wide gaps and a commit's whole hash.
+      const t = need(p.threadId);
+      const id = t.summary.id;
+      persist(id, { type: 'user.message', text: 'Watch the docs PR and tell me when Seth reviews it', images: [] }, 'turn_ask');
+      persist(id, { type: 'turn.started' }, 'turn_ask');
+      persist(id, { type: 'assistant.text', itemId: 'ask_m', text: 'Watching it every 30 minutes.', final: true }, 'turn_ask');
+      persist(id, { type: 'turn.completed', outcome: 'completed', durationMs: 5000, needs: 'nothing' }, 'turn_ask');
+      persist(id, { type: 'system.note', text: 'Hibernating until "Watch Cascade Delete docs PR #65178" runs, as the agent was asked to.' });
+      persist(id, { type: 'user.message', text: '[Scheduled: "Watch Cascade Delete docs PR #65178", Every 30 minutes]\n\nLook at the PR again.\n\nIts check found this:\n\n```\nPR #65178 changed: OPEN\t2\t2\t893d05f92c81ec8bd996c5aa01\n```', images: [], origin: 'schedule' }, 'turn_watch');
+      persist(id, { type: 'turn.started' }, 'turn_watch');
+      persist(id, { type: 'assistant.text', itemId: 'watch_m', text: 'Seth approved it and it merged.', final: true }, 'turn_watch');
+      persist(id, { type: 'turn.completed', outcome: 'completed', durationMs: 5000, needs: 'nothing' }, 'turn_watch');
       setStatus(id, 'idle');
       return { thread: t.summary };
     }
@@ -4665,7 +4703,7 @@ function addDemoSchedules() {
 const taskComments = [];
 function listTaskActivity(p) {
   const threadId = 'demo_sqlite_vs_files';
-  const base = { threadId, taskId: 't_demo0006', by: 'agent', createdAt: threads.get(threadId)?.events.at(-1)?.ts ?? iso() };
+  const base = { threadId, taskId: 't_demo0006', by: 'agent', provider: 'claude', model: 'claude-opus-5-5', createdAt: threads.get(threadId)?.events.at(-1)?.ts ?? iso() };
   const items = [
     { ...base, id: 'comparison', kind: 'created', body: 'Created Compare SQLite and plain files' },
     { ...base, id: 'details', kind: 'updated', body: 'Changed description · Changed links' },
@@ -4685,13 +4723,19 @@ function demoTasks() {
     // Added an hour apart, the highest number last, so newest-first has an order to show.
     threadIds: [], order: n, by: 'agent', rev: 1, createdAt: iso((n - 10) * 3600000), updatedAt: iso(), ...extra,
   });
+  // A local date `days` from today, as the New task box saves one, for the
+  // Tasks button's badge (overdue and due today).
+  const day = (days) => {
+    const d = new Date(Date.now() + days * 86400000);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  };
   return [
     t(1, 'Pick a sidebar layout for tasks', 'todo', { type: 'question', by: 'librarian', list: 'Milestone 1', priority: 'high', options: [{ label: 'A' }, { label: 'B' }] }),
     t(2, 'Make uploads resume after a crash', 'doing', { list: 'Milestone 1', priority: 'high', kind: 'feature', details: 'Resume chunked uploads from the last acknowledged byte offset.', links: [{ title: 'Upload spec', url: 'https://example.com/upload-spec' }], threadIds: ['demo_upload_resume'] }),
     t(3, 'Resume from the last good chunk', 'done', { parentId: 't_demo0002', list: 'Milestone 1', closedAt: iso() }),
-    t(4, 'Retry with backoff', 'todo', { parentId: 't_demo0002', list: 'Milestone 1', kind: 'bug' }),
+    t(4, 'Retry with backoff', 'todo', { parentId: 't_demo0002', list: 'Milestone 1', kind: 'bug', due: day(-1) }),
     t(5, 'Relay keys', 'waiting', { list: 'Backlog', priority: 'medium', kind: 'chore', owner: { kind: 'person', name: 'Wayne' } }),
-    t(6, 'Compare SQLite and plain files', 'todo', { list: 'Backlog', priority: 'low', threadIds: ['demo_sqlite_vs_files'] }),
+    t(6, 'Compare SQLite and plain files', 'todo', { list: 'Backlog', priority: 'low', threadIds: ['demo_sqlite_vs_files'], due: day(0) }),
     t(7, 'Ship the release notes', 'done', { list: 'Milestone 1', closedAt: iso() }),
     ...(process.env.TB_MOCK_TASK_READY === '1' ? [
       t(8, 'Verify the watcher after Bruce switches hosts', 'todo', { threadIds: ['demo_sqlite_vs_files'], ready: { id: 'example-report', why: 'The migration thread confirmed the switch.', expiresAt: Date.now() + 3600000 } }),
@@ -4747,10 +4791,11 @@ function taskRequest(method, p) {
     if (workspace) p = { ...p, projectId: p.projectId ?? p.projectIds?.[0] ?? 'unfiled' };
     if (!workspace || p.projectId !== 'unfiled') needProject(p.projectId);
     const n = Math.max(0, ...tasksOf(p.projectId).map((x) => x.number)) + 1;
-    task = { id: 't_' + crypto.randomBytes(5).toString('hex'), number: n, projectId: p.projectId, type: p.type ?? 'task', title: String(p.title ?? '').trim(), state: p.state ?? 'todo', threadIds: [], order: n, by: 'you', rev: 1, createdAt: iso(), updatedAt: iso() };
-    // autoTitle is kept so a spec can see it was asked for; the real runner
-    // retitles in the background instead (task-titles.ts).
-    for (const key of ['owner', 'parentId', 'details', 'due', 'list', 'priority', 'kind', 'links', 'projectIds', 'tags', 'offer', 'autoTitle']) {
+    task = { id: 't_' + crypto.randomBytes(5).toString('hex'), number: n, projectId: p.projectId, type: p.type ?? 'task', title: String(p.title ?? '').trim(), state: p.state ?? 'todo', threadIds: typeof p.threadId === 'string' && p.threadId ? [p.threadId] : [], order: n, by: 'you', rev: 1, createdAt: iso(), updatedAt: iso() };
+    // autoTitle and autoFields are kept so a spec can see what was left on
+    // automatic; the real runner fills those in the background instead
+    // (task-autofill.ts).
+    for (const key of ['owner', 'parentId', 'details', 'due', 'list', 'priority', 'kind', 'links', 'projectIds', 'tags', 'offer', 'autoTitle', 'autoFields']) {
       if (p[key] !== undefined && p[key] !== null) task[key] = p[key];
     }
     if (!task.title) throw rpcError(-32602, 'A task needs a title.');

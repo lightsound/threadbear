@@ -735,7 +735,7 @@
       }
     },
     {
-      "name": "thread row: the done card's Tasks strip (API 145)",
+      "name": "thread row: the done card's Tasks strip (API 145), an older runner's offers read past",
       "input": {
         "kind": "thread",
         "row": {
@@ -781,12 +781,10 @@
         "doneTasks.closes.0.number": 5,
         "doneTasks.closes.0.title": "Relay keys",
         "doneTasks.closes.0.on": true,
-        "doneTasks.offers.count": 1,
-        "doneTasks.offers.0.text": "Track: Turn on import sorting in CI",
-        "doneTasks.offers.0.number": 12
+        "next.count": 2
       },
       "differs": {
-        "android": "Android has no Tasks strip on its Done card yet: a \"Track: \" row stays a follow-up there, and archiving closes the ticked tasks without the card saying so."
+        "android": "Android has no Tasks strip on its Done card yet: archiving closes the ticked tasks without the card saying so."
       }
     },
     {

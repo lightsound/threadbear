@@ -52,3 +52,31 @@ struct ProjectTasksTests {
         #expect(list[0].rev == 3)
     }
 }
+
+@Suite struct FollowUpTaskTests {
+    @Test func aShortRowIsItsOwnTitle() {
+        #expect(FollowUpTask.title("Install the latest build on my phone.") == "Install the latest build on my phone")
+        #expect(FollowUpTask.title("  Check   the\nlogs ") == "Check the logs")
+    }
+
+    @Test func linksBecomeTheirWords() {
+        let row = "Review [PR #59](https://github.com/o/r/pull/59) and [the thread](thread:abc)"
+        #expect(FollowUpTask.title(row) == "Review PR #59 and the thread")
+        #expect(FollowUpTask.details(row) == "Review PR #59 and the thread")
+    }
+
+    @Test func aLongRowIsCutAtAWordWithNothingHanging() {
+        let row = "Write the popup pages for the release and check every one on a narrow phone, then the wide one and the tablet"
+        let title = FollowUpTask.title(row)
+        #expect(title.utf16.count <= FollowUpTask.titleMax)
+        #expect(row.hasPrefix(title))
+        #expect(title == "Write the popup pages for the release and check every one on a narrow phone")
+        // Details keep the whole row.
+        #expect(FollowUpTask.details(row) == row)
+    }
+
+    @Test func oneHugeWordIsCutShort() {
+        let title = FollowUpTask.title(String(repeating: "a", count: 120))
+        #expect(title.utf16.count == FollowUpTask.titleMax)
+    }
+}

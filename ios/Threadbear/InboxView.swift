@@ -8,6 +8,8 @@ struct InboxView: View {
     /// What Back has popped, for a swipe left on a thread (PageSwipe.swift).
     @State private var forward = ForwardStack()
     @State private var composing = false
+    /// New › New task's sheet.
+    @State private var newTaskShown = false
     @State private var tasksShown = false
     @State private var projectsShown = false
     @State private var projectShown: ProjectTarget?
@@ -43,7 +45,8 @@ struct InboxView: View {
                     settings: { settingsOpen = true },
                     tasks: { tasksShown = true },
                     projects: { projectsShown = true },
-                    newThread: { composing = true }
+                    newThread: { composing = true },
+                    newTask: { newTaskShown = true }
                 )
             }
         }
@@ -166,6 +169,7 @@ struct InboxView: View {
                     }
                 }
                 .sheet(isPresented: $tasksShown) { TaskWorkspaceSheet() }
+                .sheet(isPresented: $newTaskShown) { NewTaskSheet() }
                 .sheet(isPresented: $projectsShown) {
                     ProjectsList { id in path.append(id) }
                 }
@@ -180,6 +184,8 @@ struct InboxView: View {
                     }
                     // `-ThreadbearTasks`: start with the Tasks sheet open, for screenshots.
                     if args.contains("-ThreadbearTasks") { tasksShown = true }
+                    // `-ThreadbearNewTask`: start with New task open (`-ThreadbearNewTaskText <text>` fills it).
+                    if args.contains("-ThreadbearNewTask") { newTaskShown = true }
                 }
                 .sheet(isPresented: $composing, onDismiss: {
                     composeText = ""

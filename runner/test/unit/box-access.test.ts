@@ -86,7 +86,7 @@ test("a box hears and takes its own thread's commands, never another thread's or
 
 test('every function a box key has no business with is refused, owner-only ones and all', async () => {
   const s = await setup();
-  const modules = [sync, relay, moves, boxes];
+  const modules = [sync, relay, moves, boxes, load('archive')];
   const refused: string[] = [];
   for (const fn of Object.keys(ACCESS).filter((f) => !BOX_CALLS.has(f))) {
     const mod = modules.find((m) => m[fn]);
@@ -101,7 +101,7 @@ test('every function a box key has no business with is refused, owner-only ones 
     assert.match(err.data.message, /a box's key runs its one thread/, fn);
     refused.push(fn);
   }
-  for (const fn of ['issueToken', 'addRunnerKey', 'runnersList', 'queueCommand', 'startMove', 'saveSchedule', 'setProjects', 'setAccounts', 'sharedUsage', 'pools', 'memorySince', 'setPresence', 'prune', 'setCloudToken', 'mintBootToken', 'archiveBox', 'startThread', 'setRunnerService', 'runnerServices']) assert.ok(refused.includes(fn), fn);
+  for (const fn of ['issueToken', 'addRunnerKey', 'runnersList', 'queueCommand', 'startMove', 'saveSchedule', 'setProjects', 'setAccounts', 'sharedUsage', 'pools', 'memorySince', 'setPresence', 'prune', 'setCloudToken', 'mintBootToken', 'archiveBox', 'startThread', 'setRunnerService', 'runnerServices', 'textUploadUrl', 'addText', 'dropText', 'textMarks', 'allowTextUploads']) assert.ok(refused.includes(fn), fn);
 });
 
 // Which runners get the main Mac's memory (convex/sync.ts setRunnerMemoryAccess): never a box.

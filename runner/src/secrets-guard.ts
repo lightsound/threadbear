@@ -8,11 +8,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { listLegacyTokenPaths, TOKEN_FILE } from './year-token.ts';
-import { peekRunnerJson } from './config.ts';
+import { paths, peekRunnerJson } from './config.ts';
 import { canonicalPath } from './code-writes.ts';
 
 const REASON = "The runner's secrets aren't readable from a thread without Full access. tb in this thread already works with its own key.";
 
+// ask_secret's answers (config.ts paths.answers): a command uses one, as the
+// tool says, and no file tool reads, lists or changes them, which would put
+// the value in the conversation or another thread's answer in reach.
+const ANSWERS_REASON = "ask_secret answers are used inside a command (TOKEN=\"$(cat '<file>')\" some-cli), never read, listed or changed with a file tool.";
 const GREP_REASON = "This search's folder holds the runner's secrets, which aren't readable from a thread without Full access. Search a folder further in instead.";
 
 const SHARE_REASON = "A network path (\\\\host\\share) can name this PC's own folders, the runner's secrets among them, so a thread without Full access can't use one with Claude's file tools. If it needs files on a share, ask for Full access.";
@@ -899,6 +903,8 @@ export function denySecrets(tool: string, input: Record<string, unknown>, home: 
   const copies = path.join(home, 'runner', 'git-snapshots');
   const copiesTarget = resolved(copies);
   const tokens = listProtectedTokenPaths(home);
+  const answers = paths.answers(home);
+  const answersReal = resolved(answers);
   for (const k of PATH_KEYS) {
     const v = input[k];
     if (typeof v !== 'string' || !v) continue;
@@ -910,6 +916,8 @@ export function denySecrets(tool: string, input: Record<string, unknown>, home: 
     if ([real, written, offDataVolume(canonicalPath(written))].some((file) => fold(plain(path.basename(file))).includes(TOKEN_FILE))) return REASON;
     if (tokens.some((file) => inside(real, file) || inside(written, file))) return REASON;
     if (inside(real, target) || inside(written, secrets) || inside(real, copiesTarget) || inside(written, copies)) return REASON;
+    // Where a link not yet leading anywhere would write too (canonicalPath).
+    if (inside(real, answersReal) || inside(written, answers) || inside(offDataVolume(canonicalPath(written)), answersReal)) return ANSWERS_REASON;
     // On Windows, a share (\\host\share\...) can be any folder of this PC's
     // by a name of its own (C:\Users\me shared as Profile), and a mapped
     // drive resolves to one: no spelling of the data folder says which. So
@@ -938,6 +946,13 @@ export function denySecrets(tool: string, input: Record<string, unknown>, home: 
     if (same(dir, resolved(home))) return REASON;
     if (inside(target, dir) && (tool === 'Grep' || /\bsecrets\b|runner-token/i.test(pattern))) return GREP_REASON;
     if (tool === 'Grep' && (inside(copiesTarget, dir) || inside(dir, copiesTarget))) return GREP_REASON;
+    // The answers folder: from it or under it; a Grep from above it; a Glob
+    // whose pattern names it (`.asked-*/*` from above, or its own path), as
+    // for secrets/: an answer's random name is what keeps it another
+    // thread's. Not a Grep's pattern, which is text to find ("masked"), nor
+    // a Glob that only passes through, which lists names its pattern
+    // matches: the same-user boundary's (SECURITY.md).
+    if (inside(dir, answersReal) || (tool === 'Grep' && inside(answersReal, dir)) || (tool === 'Glob' && /\.asked-/i.test(pattern))) return ANSWERS_REASON;
   }
   return undefined;
 }

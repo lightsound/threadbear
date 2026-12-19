@@ -115,6 +115,10 @@ export type UpstreamDeps = {
   layout: Layout;
   publicUrl: string;
   fetch: GuardedFetch;
+  // For an upstream marked local: a fetch that reaches that one origin on
+  // this computer, which fetch refuses, and nothing else. Without it a
+  // local upstream can't connect.
+  localFetch?: (origin: string) => GuardedFetch;
   log?: Logger;
   connectTimeoutMs?: number;
   // Called when an upstream's state or tool list changes.
@@ -247,6 +251,10 @@ export class UpstreamConnection {
   private readonly log: Logger;
   private views = emptyViews();
   private client?: Client;
+  // The client while it is still saying hello. Closed on stop like the
+  // ready one, or a slow service's late answer would get one more request,
+  // token and all, at the address this connection was made for.
+  private starting?: Client;
   private connecting?: Promise<void>;
   private backoffMs = MIN_BACKOFF_MS;
   private retryTimer?: NodeJS.Timeout;
@@ -410,7 +418,12 @@ export class UpstreamConnection {
           this.scheduleRetry();
         }
       };
-      await client.connect(transport, { timeout: this.deps.connectTimeoutMs ?? 30_000 });
+      this.starting = client;
+      try {
+        await client.connect(transport, { timeout: this.deps.connectTimeoutMs ?? 30_000 });
+      } finally {
+        if (this.starting === client) this.starting = undefined;
+      }
       // Stopped, signed out or reconnected while this was starting: close
       // it, or a stdio child outlives the gateway (seen under heavy load).
       if (generation !== this.generation || this.stopped) {
@@ -519,7 +532,7 @@ export class UpstreamConnection {
       if (!authProvider.hasTokens()) throw new NeedsSignInError(config.id);
     }
     return new StreamableHTTPClientTransport(new URL(config.url), {
-      fetch: this.deps.fetch,
+      fetch: this.fetchFor(config),
       reconnectionScheduler: scheduleResponseReconnect,
       authProvider: authProvider ? singleFlightAuth(authProvider) : undefined,
       requestInit: { headers },
@@ -754,6 +767,13 @@ export class UpstreamConnection {
     this.log.info(`${this.id}: disconnected, tokens deleted`);
   }
 
+  // One per connection, kept across reconnects.
+  private localFetch: GuardedFetch | undefined;
+  private fetchFor(config: HttpUpstreamConfig): GuardedFetch {
+    if (!config.local || !this.deps.localFetch) return this.deps.fetch;
+    return (this.localFetch ??= this.deps.localFetch(new URL(config.url).origin));
+  }
+
   /**
    * Starts an interactive sign-in and returns the provider URL to send
    * the owner's browser to, or null if it was already authorized (a refresh).
@@ -796,9 +816,10 @@ export class UpstreamConnection {
   }
 
   private async closeClient(): Promise<void> {
-    const client = this.client;
+    const clients = [this.client, this.starting];
     this.client = undefined;
-    if (client) await client.close().catch(() => {});
+    this.starting = undefined;
+    for (const client of clients) if (client) await client.close().catch(() => {});
   }
 
   async stop(): Promise<void> {

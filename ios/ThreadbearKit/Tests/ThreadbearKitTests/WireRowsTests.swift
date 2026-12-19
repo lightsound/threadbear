@@ -175,9 +175,6 @@ import Testing
             put(&x, "closes", list(d.closes) { (c: PhoneDoneTasks.Close) -> [String: JSONValue] in
                 ["taskId": .string(c.taskId), "number": n(c.number), "title": .string(c.title), "on": .bool(c.on)]
             })
-            put(&x, "offers", list(d.offers) { (o: PhoneDoneTasks.Offer) -> [String: JSONValue] in
-                ["text": .string(o.text), "number": n(o.number)]
-            })
             put(&f, "doneTasks", x)
         }
         if let r = t.review {

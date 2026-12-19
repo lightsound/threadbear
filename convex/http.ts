@@ -15,6 +15,7 @@ import { PHONE_UPLOADS } from './phone';
 import { takeUpload } from './uploads';
 import { safeDecode, withCard } from './shareCard';
 import { promoteRoute } from './boxImage';
+import { capture, TASK_CAPTURE_PATH } from './taskCapture';
 import { cappedJson } from './httpJson';
 import { READ_SAMPLE } from './artifacts';
 import { validateRowData } from '../runner/src/artifact-tables';
@@ -414,7 +415,7 @@ http.route({
 // Actions OIDC token (boxImage.ts says what it checks).
 http.route({ path: '/box-image/promote', method: 'POST', handler: promoteRoute });
 
-// The three upload routes below take their one-use ticket the same way
+// The upload routes below take their one-use ticket the same way
 // (uploads.ts takeUpload): claimed before the body is read, the body read
 // no further than the cap, and a file the finish doesn't keep deleted.
 
@@ -429,6 +430,19 @@ http.route({
   method: 'POST',
   handler: httpAction(async (ctx, request) =>
     takeUpload(ctx, request, { maxBytes: MAX_RUNNER_UPLOAD_BYTES, claim: internal.sync.claimUpload, finish: internal.sync.finishUpload, refused: 'upload refused: a bad or used ticket, or a revoked key' }),
+  ),
+});
+
+// The archive's text files (archive:textUploadUrl hands out this URL with a
+// one-use ticket, to any key but a box's): stored here, recorded and counted
+// at their real size against the archive's own allowance and cap, never the
+// pictures' (archiveFiles.ts), and deleted after a day if no row names them.
+// 429: at the cap or over the allowance, try again later.
+http.route({
+  path: '/archive/upload',
+  method: 'POST',
+  handler: httpAction(async (ctx, request) =>
+    takeUpload(ctx, request, { maxBytes: MAX_RUNNER_UPLOAD_BYTES, claim: internal.archive.claimTextUpload, finish: internal.archive.finishTextUpload, refused: 'upload refused: a bad or used ticket, or a revoked key' }),
   ),
 });
 
@@ -456,6 +470,10 @@ http.route({
     takeUpload(ctx, request, { maxBytes: PHONE_UPLOADS.maxBytes, claim: internal.phone.claimPhoneUpload, finish: internal.phone.finishPhoneUpload, refused: 'upload refused: a bad or used ticket, or a revoked phone' }),
   ),
 });
+
+// A task from one of Mike's shortcuts, with a key that only adds tasks
+// (taskCapture.ts). Off unless the deployment has its env set.
+http.route({ path: TASK_CAPTURE_PATH, method: 'POST', handler: capture });
 
 // The site's own pages go out with NO_FRAMES too. registerStaticRoutes has
 // no option for headers, so it registers onto this stand-in router, which

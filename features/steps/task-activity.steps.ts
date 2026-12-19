@@ -48,3 +48,13 @@ Then('the comparison task has one comment from me saying {string}', async functi
     return items.filter((i) => i.kind === 'comment' && i.by === 'you' && i.body === text).length === 1;
   });
 });
+
+// Counted whether or not each is scrolled into view: the timeline runs past
+// the fold on a short screen (GitHub's Mac runner), and commenting scrolls
+// the drawer to its end.
+Then('the task drawer has {int} timeline entries linking to their thread', async function (this: ThreadbearWorld, count: number) {
+  await this.until(`${count} timeline entries with "View the source thread"`, async () => {
+    const labels = JSON.parse(await this.app.do({ cmd: 'labels', all: true })) as Label[];
+    return labels.filter((item) => item.label === 'View the source thread').length === count;
+  });
+});

@@ -133,6 +133,7 @@ pasted (`Desktop only for now.` for all three) is left out of this table.
 | Links to go and do it | `ask.links` | Yes | Yes | Yes |
 | A ticked ask | `ask.ticked` | Yes | Yes | No: Not drawn yet. |
 | The task an ask was for, in a transcript from before project coordinators were removed | `ask.taskId` | No: These clients show the current mirrored card. The Mac uses this field to keep the card in place on a background wake. | No: These clients show the current mirrored card. The Mac uses this field to keep the card in place on a background wake. | No: These clients show the current mirrored card. The Mac uses this field to keep the card in place on a background wake. |
+| A rule card's change in a block of its own (the old rule struck through, the new one under it) | `ask.rule` | No: Not drawn yet: the ask's own words say the same change, whole, as one sentence. | No: Not drawn yet: the ask's own words say the same change, whole, as one sentence. | No: Not drawn yet: the ask's own words say the same change, whole, as one sentence. |
 | Where to do it | `ask.where` | No: The runner leaves where out of what the backend sends, as the ask's paragraph already says it. | No: The runner leaves where out of what the backend sends, as the ask's paragraph already says it. | No: The runner leaves where out of what the backend sends, as the ask's paragraph already says it. |
 
 ## A turn's end: the footer, the needs-you and done cards (TurnCompletion, reducer/event.rs)

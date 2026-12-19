@@ -930,14 +930,18 @@ fn step(
         // what it could press, without guessing labels from a picture.
         "labels" => {
             window.render_frame(cx);
+            // `all`: also what's scrolled out of its viewport, for a count
+            // that mustn't depend on how tall the test machine's screen is.
+            let all = cmd["all"].as_bool() == Some(true);
             let mut seen = std::collections::HashSet::new();
             let list: Vec<Value> = window
                 .elements()
                 .into_iter()
-                .filter(|e| e.visible())
+                .filter(|e| all || e.visible())
                 .filter_map(|e| {
                     let label = e.label()?.trim().to_owned();
-                    let (x, y) = whole_point(e.visible_bounds())?;
+                    let drawn = if e.visible() { e.visible_bounds() } else { e.bounds() };
+                    let (x, y) = whole_point(drawn)?;
                     if label.is_empty() || !seen.insert((label.clone(), x, y)) { return None; }
                     let short: String = label.chars().take(80).collect();
                     Some(json!({ "label": short, "role": e.role().map(|r| format!("{r:?}")), "x": x, "y": y, "disabled": e.disabled() }))

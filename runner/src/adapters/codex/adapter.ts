@@ -29,7 +29,7 @@ import {
 } from './appserver.ts';
 import { runsAsCodeByName } from '../../code-writes.ts';
 import { exposure } from '../../patch-exposure.ts';
-import { hookTrust, sameHome, shareCodexHome, type MainHook } from '../../codex-home-share.ts';
+import { dropPluginLoginCopies, hookTrust, sameHome, shareCodexHome, type MainHook } from '../../codex-home-share.ts';
 import { CodexApprovals, type OpenMcpCall, type TrackedFileChange } from './approvals.ts';
 import { CodexTools, dynamicToolSpecs, toolGuidance, type ToolDefinition } from './tools.ts';
 import { CodexNormalizer, errorKind, isCodexAuthError, limitsFromAccount, limitsFromRateLimits } from './normalize.ts';
@@ -237,6 +237,10 @@ export class CodexAdapter implements AgentAdapter {
   private async readyHome(account: Account): Promise<Record<string, unknown>> {
     const main = this.deps.codexMainDir;
     try {
+      // Every home, ~/.codex too: a plugin's second copy of the login
+      // spoils it on the next refresh.
+      const dropped = dropPluginLoginCopies(account.configDir);
+      if (dropped.length) this.deps.log.warn('removed a second copy of a Codex login', { account: account.id, removed: dropped });
       if (!main || !fs.existsSync(main) || sameHome(main, account.configDir)) return {};
       const facts = await this.mainHome(main);
       const report = shareCodexHome(main, account.configDir, facts.credentialsStore);

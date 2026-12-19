@@ -2128,15 +2128,24 @@ export class Librarian {
 
   // One project: the best picture in its folders, copied again when it's
   // a different file or the file has changed; with none, a symbol from the
-  // small model. Never another in place of one Mike or an agent chose, but
-  // their picture is copied again when its file changes.
+  // small model. Never another in place of one Mike chose, but his picture
+  // is copied again when its file changes. An agent's choice is the same
+  // until the repo gets a new icon of its own, which then takes over.
   private async keepIcon(projectId: string): Promise<void> {
-    const rec = this.projects.record(projectId);
+    let rec = this.projects.record(projectId);
     if (!rec) return;
-    if (rec.icon && rec.icon.by !== 'librarian') return this.followChosenIcon(rec);
     // The best picture that can be copied here, trying the next when one
     // can't (no converter for it, or it can't be made small).
-    const found = rec.folders.length ? (await findIcons(rec.folders, [rec.title])).slice(0, ICON_TRIES) : [];
+    let found = rec.folders.length ? (await findIcons(rec.folders, [rec.title])).slice(0, ICON_TRIES) : [];
+    if (rec.icon?.by === 'agent') {
+      if (!(await this.repoIconIsNew(rec, found))) return this.followChosenIcon(rec);
+      if (this.stopped || !this.projects.releaseAgentIcon(rec.id)) return;
+      this.log.info('librarian took a new repo icon over an agent\'s', { projectId: rec.id });
+      rec = this.projects.record(projectId);
+      if (!rec) return;
+      found = rec.folders.length ? (await findIcons(rec.folders, [rec.title])).slice(0, ICON_TRIES) : [];
+    }
+    if (rec.icon && rec.icon.by !== 'librarian') return this.followChosenIcon(rec);
     for (const candidate of found) {
       const hash = await fileHash(candidate.path);
       if (!hash) continue;
@@ -2174,6 +2183,27 @@ export class Librarian {
       // Its picture's folder went and there's no symbol yet: the app's letter.
       this.projects.chooseIcon(rec.id, {}, 'librarian').catch(() => {});
     }
+  }
+
+  // Whether the repo's best picture is new since the librarian first saw
+  // this agent's choice. The first look only notes what the repo had then,
+  // so a choice made over the repo's own picture stays. Its own file
+  // changing isn't new (followChosenIcon copies that again), and nor is
+  // the repo's picture going: that's noted, and one coming back is new.
+  private async repoIconIsNew(rec: ProjectRecord, found: { path: string }[]): Promise<boolean> {
+    let best = '';
+    for (const c of found) {
+      const hash = await fileHash(c.path);
+      if (!hash) continue;
+      best = c.path === rec.icon?.from ? '' : `${c.path}\0${hash}`;
+      break;
+    }
+    const seen = rec.icon?.repoBest;
+    if (seen === undefined || !best) {
+      this.projects.noteRepoBest(rec.id, best);
+      return false;
+    }
+    return best !== seen;
   }
 
   // A chosen picture whose file has changed since: copied again, so a

@@ -16,6 +16,13 @@ Feature: Looking at a picture in the transcript
     Then the viewer is closed
 
   @transcript.images
+  Scenario: Pictures on back-to-back lines each show full size
+    When I open the thread "Make uploads resume after a crash"
+    And a reply with two screenshots on back-to-back lines streams in
+    And I click the second screenshot in the reply
+    Then the viewer shows picture 1 of 1 "upload-times.png"
+
+  @transcript.images
   Scenario: A click on a picture shows it, among the rest of its message's pictures
     When I open the thread "Make uploads resume after a crash"
     And I open the line saying "Worked for 21s"

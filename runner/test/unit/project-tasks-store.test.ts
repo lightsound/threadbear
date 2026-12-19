@@ -10,7 +10,8 @@ import { taskLines } from '../../src/threadbear-mcp.ts';
 import { FakeClock } from '../../src/clock.ts';
 import { nullLogger } from '../../src/log.ts';
 import type { Notification } from '../../src/runner.ts';
-import { titleTask } from '../../src/task-titles.ts';
+import { fillTask, tagExamples } from '../../src/task-autofill.ts';
+import { taskBadge, dueDay } from '../../src/task-badge.ts';
 
 // docs/protocol/projects.md, "Tasks".
 
@@ -655,7 +656,7 @@ test('workspace capture, several projects, local activity and comments survive r
   assert.equal(task.list, 'Backlog');
   assert.deepEqual(task.tags, ['Audio']);
   assert.deepEqual(task.threadIds, []);
-  store.update(task.id, { projectIds: ['p1', 'p2'], state: 'doing', by: 'agent', addThread: 'first', comment: 'Test short clips first' });
+  store.update(task.id, { projectIds: ['p1', 'p2'], state: 'doing', by: 'agent', agent: { provider: 'claude', model: 'claude-opus-5-5' }, addThread: 'first', comment: 'Test short clips first' });
   assert.equal(store.list({ projectId: 'p2' }).length, 1);
   assert.throws(() => store.update(task.id, { projectIds: ['unknown'] }), /No project/);
   assert.throws(() => store.update(task.id, { comment: '   ' }), /empty/);
@@ -667,6 +668,11 @@ test('workspace capture, several projects, local activity and comments survive r
     ['created', 'updated', 'comment', 'comment'],
   );
   assert.match(log.items[1].body, /In progress/);
+  // The agent's model rides on its change and comment; Mike's has none.
+  assert.deepEqual(log.items.map((i) => i.model), [undefined, 'claude-opus-5-5', 'claude-opus-5-5', undefined]);
+  assert.deepEqual(log.items.map((i) => i.provider), [undefined, 'claude', 'claude', undefined]);
+  store.update(task.id, { priority: 'high', agent: { provider: 'codex', model: 'gpt-6.2-sol' } });
+  assert.equal((await store.activity({ taskId: task.id })).items.at(-1)!.model, undefined, 'only an agent change is named');
   assert.deepEqual(
     (await reopened.activity({ threadId: 'first' })).items.map((i) => i.by),
     ['agent', 'agent'],
@@ -676,47 +682,228 @@ test('workspace capture, several projects, local activity and comments survive r
   assert.throws(() => taskMethods(make().store)['tasks.create']({ title: 'Off' }), /projectId/);
 });
 
-test('a task saved with autoTitle keeps its rough title until the model gives a better one', async () => {
-  const { store } = make({ workspace: true });
-  const said = 'I need to register for the Acme drone photo offer so we can make some money from my pics.';
-  const asked: ProjectTask[] = [];
-  const rpc = taskMethods(store, { autoTitle: (t) => asked.push(t) });
-  const { task } = rpc['tasks.create']({ title: 'Register for the Acme drone photo offer', details: said, autoTitle: true }) as { task: ProjectTask };
+test('a task shows the fields the model is still filling, from its first update until the model answers', async () => {
+  const { store, sent } = make({ workspace: true });
+  let answer!: () => void;
+  const rpc = taskMethods(store, { autoFill: () => new Promise<void>((r) => { answer = r; }) });
+  type Shown = ProjectTask & { autoFilling?: string[] };
+  const shownIn = (id: string) => sent
+    .filter((n) => n.method === 'tasks.updated')
+    .map((n) => (n.params as { tasks: Shown[] }).tasks.find((t) => t.id === id)?.autoFilling);
+  const { task } = rpc['tasks.create']({ title: 'Rough', details: 'call the bank by friday', autoFields: ['title', 'due', 'priority'] }) as { task: Shown };
+  assert.deepEqual(task.autoFilling, ['title', 'due', 'priority'], 'the reply says it is filling');
+  assert.deepEqual(shownIn(task.id)[0], ['title', 'due', 'priority'], 'so does the very first update');
+
+  // Mike sets one himself meanwhile: that one stops waiting.
+  rpc['tasks.update']({ taskId: task.id, priority: 'low' });
+  assert.deepEqual((store.forDisplay(store.get(task.id)!) as Shown).autoFilling, ['title', 'due']);
+
+  answer();
+  await settle();
+  assert.equal((store.forDisplay(store.get(task.id)!) as Shown).autoFilling, undefined);
+  assert.equal(shownIn(task.id).at(-1), undefined, 'an update says it is done');
+
+  // A short line asks for no title, and a failing model still lets go.
+  const failing = taskMethods(store, { autoFill: () => Promise.reject(new Error('boom')) });
+  const short = failing['tasks.create']({ title: 'Call the bank', autoFields: ['title', 'due'] }) as { task: Shown };
+  assert.deepEqual(short.task.autoFilling, ['due']);
+  await settle();
+  assert.equal((store.forDisplay(store.get(short.task.id)!) as Shown).autoFilling, undefined);
+
+  // Nothing automatic, or no model: nothing shows as filling.
+  const none = rpc['tasks.create']({ title: 'Typed', details: 'Typed details' }) as { task: Shown };
+  assert.equal(none.task.autoFilling, undefined);
+  const noModel = taskMethods(store)['tasks.create']({ title: 'Rough', details: 'by friday', autoFields: ['due'] }) as { task: Shown };
+  assert.equal(noModel.task.autoFilling, undefined);
+});
+
+test('a task saved with autoFields gets the ones its words give a reason for, and keeps everything else', async () => {
+  const { store, home } = make({ workspace: true });
+  const said = 'need to fix uploads stalling on flaky wifi in the p1 app, pretty urgent, ideally by tuesday';
+  const asked: [ProjectTask, string[]][] = [];
+  const rpc = taskMethods(store, { autoFill: (t, f) => asked.push([t, f]) });
+  const { task } = rpc['tasks.create']({ title: 'Fix uploads stalling', details: said, projectIds: ['p2'], autoFields: ['title', 'list', 'priority', 'projects', 'tags', 'due', 'kind'] }) as { task: ProjectTask & { autoFilled?: string[] } };
+  assert.deepEqual(task.autoFilled, ['projects'], 'a guessed project shows as automatic at once');
   rpc['tasks.create']({ title: 'Short one', autoTitle: true });
   rpc['tasks.create']({ title: 'Typed title', details: 'Typed details' });
-  assert.deepEqual(asked.map((t) => t.id), [task.id], 'only a task with details and autoTitle is titled');
+  rpc['tasks.create']({ title: 'Call the bank today', autoFields: ['priority', 'due'] });
+  assert.deepEqual(asked.map(([t]) => t.title), ['Fix uploads stalling', 'Call the bank today'], 'a short line with only autoTitle, or nothing automatic, asks nothing');
+  assert.throws(() => rpc['tasks.create']({ title: 'Bad', autoFields: ['colour'] }), /autoFields/);
 
-  let answer: string | undefined = 'Title: Register for the Acme photo offer.';
+  let answer: string | undefined = '```json\n{"title":"Fix uploads stalling on flaky wifi.","list":null,"priority":"high","projects":["p1","nope"],"tags":["Uploads","#wifi","way too long a tag to keep here"],"due":"2026-12-22","kind":"bug"}\n```';
+  const systems: string[] = [];
   const prompts: string[] = [];
   const deps = {
-    generate: async (p: { prompt: string }) => {
+    generate: async (p: { prompt: string; system?: string; strong?: boolean }) => {
+      assert.equal(p.strong, true, 'Opus fills tasks in');
       prompts.push(p.prompt);
+      systems.push(p.system ?? '');
       return answer === undefined ? { ok: false as const, reason: 'no-room' as const, message: 'out' } : { ok: true as const, value: answer, model: 'haiku' };
     },
     find: (id: string) => store.get(id),
     update: (id: string, e: Parameters<typeof store.update>[1]) => store.update(id, e),
+    markAutoFilled: (id: string, f: Parameters<typeof store.markAutoFilled>[1]) => store.markAutoFilled(id, f),
     log: nullLogger,
+    now: () => Date.parse('2026-12-18T12:00:00'),
+    projects: () => [{ id: 'p1', title: 'Uploader' }, { id: 'p2', title: 'Garden' }],
+    tags: () => ['uploads'],
   };
-  assert.equal(await titleTask(deps, asked[0]), 'Register for the Acme photo offer');
-  assert.match(prompts[0], /make some money from my pics/, 'the model reads the details');
-  assert.equal(store.get(task.id)!.title, 'Register for the Acme photo offer');
-  assert.equal(store.get(task.id)!.details, said, 'the words stay as they were said');
+  const [first, fields] = asked[0];
+  assert.deepEqual(await fillTask(deps, first, fields as never), ['title', 'priority', 'projects', 'tags', 'due', 'kind']);
+  assert.match(prompts[0], /stalling on flaky wifi/, 'the model reads what was typed');
+  assert.match(prompts[0], /Current projects: p2/);
+  assert.match(systems[0], /Today is Friday 2026-12-18/);
+  assert.match(systems[0], /p1: Uploader/);
+  const filled = store.get(task.id)!;
+  assert.equal(filled.title, 'Fix uploads stalling on flaky wifi');
+  assert.equal(filled.priority, 'high');
+  assert.equal(filled.kind, 'bug');
+  assert.equal(filled.due, '2026-12-22');
+  assert.deepEqual(filled.projectIds, ['p1'], 'only projects it knows');
+  assert.deepEqual(filled.tags, ['uploads', 'wifi'], 'tags trimmed to short plain words');
+  assert.equal(filled.list, 'Backlog', 'no reason given, so the list stays');
+  assert.equal(filled.details, said, 'the words stay as they were said');
+  const shown = store.forDisplay(filled) as { autoFilled?: string[] };
+  assert.deepEqual(shown.autoFilled?.sort(), ['due', 'kind', 'priority', 'projects', 'tags']);
   const log = await store.activity({ taskId: task.id });
   assert.equal(log.items.at(-1)?.by, 'librarian');
 
-  // Renamed while the model thought: Mike's title stays.
-  const second = rpc['tasks.create']({ title: 'Rough', details: said, autoTitle: true }) as { task: ProjectTask };
-  store.update(second.task.id, { title: 'Mine', by: 'you' });
-  assert.equal(await titleTask(deps, second.task), undefined);
-  assert.equal(store.get(second.task.id)!.title, 'Mine');
+  // Mike changes one: that one is his, the rest stay automatic, across a restart.
+  rpc['tasks.update']({ taskId: task.id, priority: 'low' });
+  assert.deepEqual((store.forDisplay(store.get(task.id)!) as { autoFilled?: string[] }).autoFilled?.sort(), ['due', 'kind', 'projects', 'tags']);
+  store.stop();
+  const again = make({ workspace: true, home }).store;
+  assert.deepEqual((again.forDisplay(again.get(task.id)!) as { autoFilled?: string[] }).autoFilled?.sort(), ['due', 'kind', 'projects', 'tags']);
 
-  // No room, or an answer too long to be a title: the rough one stays.
-  const third = rpc['tasks.create']({ title: 'Rough', details: said, autoTitle: true }) as { task: ProjectTask };
+  // Changed while the model thought: Mike's value stays; a past date or an
+  // unknown priority is left out.
+  const second = rpc['tasks.create']({ title: 'Rough', details: said, autoFields: ['title', 'priority', 'due'] }) as { task: ProjectTask };
+  store.update(second.task.id, { title: 'Mine', priority: 'low', by: 'you' });
+  answer = '{"title":"Something else","priority":"high","due":"2026-12-01"}';
+  assert.equal(await fillTask(deps, second.task, ['title', 'priority', 'due']), undefined);
+  assert.equal(store.get(second.task.id)!.title, 'Mine');
+  assert.equal(store.get(second.task.id)!.priority, 'low');
+  assert.equal(store.get(second.task.id)!.due, undefined);
+
+  // No room, or an answer that isn't JSON: nothing changes.
+  const third = rpc['tasks.create']({ title: 'Rough', details: said, autoFields: ['title', 'priority'] }) as { task: ProjectTask };
   answer = undefined;
-  assert.equal(await titleTask(deps, third.task), undefined);
-  answer = 'word '.repeat(30);
-  assert.equal(await titleTask(deps, third.task), undefined);
+  assert.equal(await fillTask(deps, third.task, ['title', 'priority']), undefined);
+  answer = 'Title: Register for the Acme photo offer';
+  assert.equal(await fillTask(deps, third.task, ['title', 'priority']), undefined);
   assert.equal(store.get(third.task.id)!.title, 'Rough');
+  assert.equal(store.get(third.task.id)!.priority, undefined);
+});
+
+// docs/protocol/projects.md, "Tasks": phone:createTask's autoFields (API 153).
+test('a task the phone saved with autoFields is filled in once, as tasks.create fills one, even after the Mac slept', async () => {
+  const cx = fakeConvex({ apiVersion: 153 });
+  const home = tmpDir();
+  const { store, clock } = make({ home, workspace: true, source: () => cx.source });
+  const asked: [string, string[]][] = [];
+  const answers = new Map<string, () => void>();
+  store.setAutoFill((t, f) => {
+    asked.push([t.id, f]);
+    return new Promise<void>((r) => answers.set(t.id, r));
+  });
+  type Shown = ProjectTask & { autoFilling?: string[] };
+  const filling = (id: string) => (store.forDisplay(store.get(id)!) as Shown).autoFilling;
+  const asking = (id: string) => 'autoFill' in cx.rows.get(id)!;
+  const ago = (ms: number) => new Date(clock.now() - ms).toISOString();
+  const row = (id: string, extra: Record<string, unknown>) => ({ id, number: 1, projectId: 'unfiled', projectIds: [], tags: [], list: 'Backlog', type: 'task', title: 'Call the bank', state: 'todo', threadIds: [], order: 1, by: 'you', rev: 1, createdAt: ago(60_000), updatedAt: ago(60_000), ...extra }) as ProjectTask;
+  const said = 'Call the bank about moving the mortgage payment date, by friday, it is urgent';
+  cx.rows.set('t_fresh00001', row('t_fresh00001', { title: 'Call the bank about moving the mortgage…', details: said, autoFill: ['title', 'due', 'priority', 'colour'] }));
+  // Saved overnight while the Mac slept: filled when it wakes.
+  cx.rows.set('t_night00001', row('t_night00001', { title: 'Book the dentist', autoFill: ['due'], createdAt: ago(10 * 3600_000) }));
+  // A short line asks for no title, so nothing is left to fill.
+  cx.rows.set('t_short00001', row('t_short00001', { autoFill: ['title'] }));
+  // Over a week old (an older runner wrote it back): never filled.
+  cx.rows.set('t_old0000001', row('t_old0000001', { autoFill: ['due'], createdAt: ago(8 * 24 * 3600_000) }));
+  store.start();
+  await settle();
+  assert.deepEqual(asked, [['t_fresh00001', ['title', 'due', 'priority']], ['t_night00001', ['due']]], 'the new and the overnight one, with the fields this runner knows');
+  assert.deepEqual(filling('t_fresh00001'), ['title', 'due', 'priority'], 'shown as filling, as on the Mac');
+  assert.equal(filling('t_short00001'), undefined);
+  assert.equal('autoFill' in store.get('t_fresh00001')!, false, 'kept off the local copy');
+  assert.equal(asking('t_short00001'), false, 'nothing to fill: its row stops asking at once');
+  assert.equal(asking('t_old0000001'), true, 'an old row is left alone');
+  assert.equal(asking('t_fresh00001'), true, 'left as it is while the model is on it');
+
+  // The next snapshot, still asking, starts nothing new.
+  cx.notify();
+  await settle();
+  assert.equal(asked.length, 2);
+
+  // The model's change goes up without autoFill, so the row stops asking.
+  store.update('t_fresh00001', { priority: 'urgent', by: 'librarian' });
+  answers.get('t_fresh00001')!();
+  await settle();
+  await store.flush();
+  await settle();
+  assert.equal(filling('t_fresh00001'), undefined);
+  assert.equal(asking('t_fresh00001'), false);
+  assert.equal(cx.rows.get('t_fresh00001')!.priority, 'urgent');
+  assert.equal(cx.rows.get('t_fresh00001')!.rev, 2, 'one write, the model\'s');
+
+  // A model that fills nothing: the row stops asking once it answers.
+  answers.get('t_night00001')!();
+  await settle();
+  await store.flush();
+  await settle();
+  assert.equal(filling('t_night00001'), undefined);
+  assert.equal(asking('t_night00001'), false);
+  store.stop();
+
+  // After a restart, rows written back still asking (an older runner) are
+  // neither filled again nor left asking.
+  for (const id of ['t_night00001', 't_short00001']) cx.rows.set(id, { ...cx.rows.get(id)!, autoFill: ['due'] } as ProjectTask);
+  const again = make({ home, workspace: true, source: () => cx.source });
+  again.store.setAutoFill((t, f) => void asked.push([t.id, f]));
+  again.store.start();
+  await settle();
+  await again.store.flush();
+  await settle();
+  assert.equal(asked.length, 2);
+  assert.equal(asking('t_night00001'), false);
+  assert.equal(asking('t_short00001'), false);
+  again.store.stop();
+});
+
+test("the small model learns a tag from the tasks that have it, never from a private folder's", async () => {
+  const { store } = make({ workspace: true });
+  const rpc = taskMethods(store, { autoFill: () => {} });
+  const add = (title: string, tags: string[], projectId?: string) => (rpc['tasks.create']({ title, tags, ...(projectId ? { projectId } : {}) }) as { task: ProjectTask }).task;
+  add('Sort out the backpack', ['weekend']);
+  add('Put up the pegboard wall', ['weekend']);
+  const secret = add('Secret plan', ['weekend'], 'p2');
+  add('Fix the uploader', ['uploads']);
+  const examples = tagExamples(store.list(), (t) => t.projectId === secret.projectId);
+  assert.deepEqual(examples.weekend?.sort(), ['Put up the pegboard wall', 'Sort out the backpack']);
+  assert.deepEqual(examples.uploads, ['Fix the uploader']);
+
+  const { task } = rpc['tasks.create']({ title: 'Rough', details: 'clean out the garage', autoFields: ['tags'] }) as { task: ProjectTask };
+  const systems: string[] = [];
+  const deps = {
+    generate: async (p: { prompt: string; system?: string }) => (systems.push(p.system ?? ''), { ok: true as const, value: '{"tags":["weekend"]}', model: 'haiku' }),
+    find: (id: string) => store.get(id),
+    update: (id: string, e: Parameters<typeof store.update>[1]) => store.update(id, e),
+    markAutoFilled: (id: string, f: Parameters<typeof store.markAutoFilled>[1]) => store.markAutoFilled(id, f),
+    log: nullLogger,
+    now: () => Date.parse('2026-12-18T12:00:00'),
+    projects: () => [],
+    tags: () => ['weekend', 'uploads', 'video'],
+    tagExamples: () => examples,
+  };
+  assert.deepEqual(await fillTask(deps, task, ['tags']), ['tags']);
+  assert.match(systems[0], /- weekend: "(Sort out the backpack|Put up the pegboard wall)"; "/);
+  assert.match(systems[0], /- video$/m, 'a tag with no tasks to show is still offered');
+  assert.doesNotMatch(systems[0], /Secret plan/);
+  assert.deepEqual(store.get(task.id)!.tags, ['weekend']);
+
+  // Without examples, the tags as a plain list, as before.
+  const { task: plain } = rpc['tasks.create']({ title: 'Rough', details: 'clean out the garage', autoFields: ['tags'] }) as { task: ProjectTask };
+  await fillTask({ ...deps, tagExamples: undefined }, plain, ['tags']);
+  assert.match(systems[1], /Existing tags: weekend, uploads, video/);
 });
 
 test('activity uploads with the change once, even across an offline restart', async () => {
@@ -787,10 +974,9 @@ test("an agent's done on the user's task waits for them to archive the thread, t
   assert.deepEqual((sent.at(-1)!.params as { tasks: { id: string; closing?: unknown }[] }).tasks.find((t) => t.id === own.id)?.closing, { threadId: 'th1', on: true });
   assert.equal((store.get(mine.id) as { closing?: unknown }).closing, undefined, 'never on the stored task, so never sent to Convex');
   assert.match(store.threadBrief('th1')!, /closes when the user archives its thread/);
-  // It keeps the thread in their inbox, before any offer.
-  assert.equal(store.waitingWhy('th1', ['Track: Something else']), 'A task of his closes when he archives this.');
-  assert.equal(store.waitingWhy('th2', ['Track: Something else']), 'A task is offered for him to add.');
-  assert.equal(store.waitingWhy('th2', ['Rename the helper file']), undefined);
+  // It keeps the thread in their inbox; a follow-up alone doesn't.
+  assert.equal(store.waitingWhy('th1'), 'A task of his closes when he archives this.');
+  assert.equal(store.waitingWhy('th2'), undefined);
   // Unticked on the done card it stays open, and holds nothing up.
   assert.deepEqual((rpc['tasks.update']({ taskId: asked.id, closing: false }) as { task: { closing?: unknown } }).task.closing, { threadId: 'th1', on: false });
   assert.throws(() => rpc['tasks.update']({ taskId: sub.id, closing: true }), /isn't waiting to close/);
@@ -805,7 +991,7 @@ test("an agent's done on the user's task waits for them to archive the thread, t
   assert.deepEqual(again.closeWith('th1').map((t) => [t.title, t.state]), [['Release notes page', 'done']]);
   assert.equal(again.get(asked.id)!.state, 'todo');
   assert.equal((again.forDisplay(again.get(asked.id)!) as { closing?: unknown }).closing, undefined);
-  assert.equal(again.waitingWhy('th1', []), undefined);
+  assert.equal(again.waitingWhy('th1'), undefined);
   // The user closing it themselves settles it too, and with Tasks off done is done.
   done(asked.id, 'th2');
   store.update(asked.id, { state: 'done' });
@@ -815,71 +1001,34 @@ test("an agent's done on the user's task waits for them to archive the thread, t
   assert.equal(plain.update(t.id, { state: 'done', addThread: 'th1' }).state, 'done');
 });
 
-// docs/protocol/task-workspace.md, "Offers on the done card".
-test('a task saved from a done card offer remembers its row here, so the card says Added and the thread can be put away', () => {
-  const { store, home, sent } = make({ workspace: true });
-  const rpc = taskMethods(store);
-  const row = 'Track: Write the popup pages for the next release';
-  const next = [row, 'track:   ', 'Rename the helper file', 'TRACK: Check the bank'];
-  assert.deepEqual(store.openOffers('th1', next), [row, 'TRACK: Check the bank']);
-  const { task } = rpc['tasks.create']({ title: 'Write the popup pages for the next release', projectIds: ['p1'], offer: { threadId: 'th1', text: row } }) as { task: ProjectTask };
-  assert.deepEqual([task.list, task.threadIds, task.by], ['Backlog', [], 'you']);
-  assert.deepEqual(store.openOffers('th1', next), ['TRACK: Check the bank']);
-  assert.equal(store.offerSaved('th1', row), true);
-  assert.equal(store.offerSaved('th2', row), false);
-  assert.deepEqual(store.openOffers('th2', next), [row, 'TRACK: Check the bank'], 'another thread offering the same words is its own offer');
-  // Shown on the task like a ready hint, in lists and in what's published.
-  assert.deepEqual((store.forDisplay(store.get(task.id)!) as { offer?: unknown }).offer, { threadId: 'th1', text: row });
-  // The reply carries it too: the app keeps the last copy it was sent, and
-  // the reply lands after tasks.updated.
-  assert.deepEqual((task as { offer?: unknown }).offer, { threadId: 'th1', text: row });
-  assert.deepEqual((rpc['tasks.update']({ taskId: task.id, title: 'Write the popup pages' }) as { task: { offer?: unknown } }).task.offer, { threadId: 'th1', text: row });
-  assert.deepEqual((sent.at(-1)!.params as { tasks: { offer?: unknown }[] }).tasks.find((t) => t.offer)?.offer, { threadId: 'th1', text: row });
-  // A second tick (another window, a card drawn before the list came) is the same task.
-  assert.equal((rpc['tasks.create']({ title: 'Write the popup pages for the next release', projectIds: ['p1'], offer: { threadId: 'th1', text: row } }) as { task: ProjectTask }).task.id, task.id);
-  assert.equal((store.get(task.id) as { offer?: unknown }).offer, undefined, 'never on the stored task, so never sent to Convex');
-  // It survives a restart, and a dropped task still answered its offer.
-  store.update(task.id, { state: 'dropped' });
-  const again = make({ workspace: true, home }).store;
-  assert.deepEqual(again.openOffers('th1', next), ['TRACK: Check the bank']);
-  assert.throws(() => rpc['tasks.create']({ title: 'X', offer: { threadId: 'th1', text: 'Rename the helper file' } }), /offer is/);
-  // With Tasks off a "Track: " row is only a follow-up.
-  assert.deepEqual(make({ workspace: false }).store.openOffers('th1', next), []);
-});
-
 // docs/protocol/task-workspace.md, "On the phone and the website".
 test("a done card's Tasks strip as the phone and website see it, and their ticks, do what the Mac's do", () => {
-  const { store } = make({ workspace: true });
-  const long = 'Track: ' + 'Write the popup pages for the next release and check every one on a narrow phone screen';
-  const next = ['Track: Turn on import sorting in CI', 'Rename the helper file', long];
-  // Nothing yet to close, two offers, neither added.
-  assert.deepEqual(store.doneTasks('th1', next), { closes: [], offers: [{ text: next[0] }, { text: long }] });
-  assert.equal(store.doneTasks('th1', next, true), undefined, 'a pick-one card offers no tasks');
-  assert.equal(store.doneTasks('th1', ['Rename the helper file']), undefined);
-  // A tick from the phone saves it as the Mac's does: Backlog, the thread's
-  // projects, the title cut to 80 with the whole text kept.
-  const added = store.trackOffer('th1', long, ['p1']);
-  assert.deepEqual([added.list, added.projectIds, added.by, added.threadIds], ['Backlog', ['p1'], 'you', []]);
-  assert.equal(added.title.length <= 80 && long.slice(7).startsWith(added.title), true);
-  assert.equal(added.details, long.slice(7));
-  assert.equal(store.trackOffer('th1', long, ['p1']).id, added.id, 'a second tick is the same task');
-  assert.equal(store.trackOffer('th1', next[0]!, []).projectId, 'unfiled');
-  assert.throws(() => store.trackOffer('th1', 'Rename the helper file', []), /offer is/);
+  const { store, home } = make({ workspace: true });
+  const rpc = taskMethods(store);
+  // Nothing to close: no strip, and a "Track: " row (offers were retired,
+  // 18 Dec 2026) is only a follow-up.
+  assert.equal(store.doneTasks('th1'), undefined);
   // A finished task of the user's waits to close, and shows ticked.
   const mine = store.create({ projectId: 'p1', title: 'Release notes page', by: 'you' });
   store.update(mine.id, { state: 'done', by: 'agent', addThread: 'th1' });
-  const shown = store.doneTasks('th1', next)!;
-  assert.deepEqual(shown.closes, [{ taskId: mine.id, number: mine.number, title: 'Release notes page', on: true }]);
-  assert.deepEqual(shown.offers.map((o) => o.number), [store.offerTask({ threadId: 'th1', text: next[0]! })!.number, added.number]);
-  assert.ok(store.doneTaskThreads().has('th1'));
+  assert.deepEqual(store.doneTasks('th1'), { closes: [{ taskId: mine.id, number: mine.number, title: 'Release notes page', on: true }] });
+  assert.deepEqual([...store.doneTaskThreads()], ['th1']);
   // An untick names the thread whose card it was on.
   assert.throws(() => store.setClosing(mine.id, false, 'th2'), /isn't waiting to close/);
   store.setClosing(mine.id, false, 'th1');
-  assert.equal(store.doneTasks('th1', [])!.closes[0]!.on, false);
+  assert.equal(store.doneTasks('th1')!.closes[0]!.on, false);
   // Closed some other way, it goes from the strip.
   store.update(mine.id, { state: 'done' });
-  assert.equal(store.doneTasks('th1', []), undefined);
-  assert.equal(make({ workspace: false }).store.doneTasks('th1', next), undefined);
+  assert.equal(store.doneTasks('th1'), undefined);
+  assert.equal(make({ workspace: false }).store.doneTasks('th1'), undefined);
+  // An older app's tasks.create with an offer makes an ordinary task, and
+  // an old tasks.json's offers are read past.
+  const { task } = rpc['tasks.create']({ title: 'Turn on import sorting in CI', projectIds: ['p1'], offer: { threadId: 'th1', text: 'Track: Turn on import sorting in CI' } }) as { task: ProjectTask };
+  assert.deepEqual([task.list, (task as { offer?: unknown }).offer], ['Backlog', undefined]);
+  const file = path.join(home, 'tasks.json');
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), offers: [[task.id, { threadId: 'th1', text: 'Track: Turn on import sorting in CI' }]] }));
+  const again = make({ workspace: true, home }).store;
+  assert.equal((again.forDisplay(again.get(task.id)!) as { offer?: unknown }).offer, undefined);
 });
 
 test('the Tasks brief separates ongoing work from optional suggestions, including when a task is linked', () => {
@@ -891,7 +1040,8 @@ test('the Tasks brief separates ongoing work from optional suggestions, includin
     assert.match(brief, /finished work/);
     assert.match(brief, /top-level task only when the user asks/);
     assert.match(brief, /schedule/);
-    assert.match(brief, /end_turn\.next as "Track: …"/);
+    assert.match(brief, /otherwise offer it in end_turn\.next\./);
+    assert.doesNotMatch(brief, /Track:/);
     assert.match(brief, /list_tasks/);
     assert.equal(brief.includes(work.id), id === 'linked');
   }
@@ -956,4 +1106,21 @@ test('a task Convex never had is just deleted, with nothing left to send', () =>
   const last = sent.at(-1) as { method: string; params: { tasks: ProjectTask[] } };
   assert.equal(last.method, 'tasks.updated');
   assert.equal(last.params.tasks.length, 0);
+});
+
+// docs/protocol/task-workspace.md, "The Tasks badge".
+test('the Tasks badge counts overdue, due-today and urgent open tasks once each, red when late', () => {
+  const t = (state: string, extra: Partial<ProjectTask>) => ({ id: state + JSON.stringify(extra), state, ...extra }) as unknown as ProjectTask;
+  const today = '2026-12-18';
+  assert.equal(taskBadge([t('todo', {}), t('done', { due: '2026-12-01' })], today), undefined);
+  assert.deepEqual(taskBadge([t('todo', { due: '2026-12-18', priority: 'urgent' }), t('doing', { due: '2026-12-25' })], today), { count: 1, tone: 'amber' });
+  assert.deepEqual(
+    taskBadge([t('waiting', { due: '2026-12-14' }), t('todo', { priority: 'urgent' }), t('dropped', { priority: 'urgent' })], today),
+    { count: 2, tone: 'red' },
+  );
+  assert.equal(dueDay('2026-12-24'), '2026-12-24');
+  assert.equal(dueDay('soon'), undefined);
+  // A time is the local day it falls on.
+  const at = new Date(2026, 11, 24, 23, 30);
+  assert.equal(dueDay(at.toISOString()), '2026-12-24');
 });

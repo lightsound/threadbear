@@ -5,12 +5,12 @@ import { boundedReviewResult } from './reviewResult';
 // runner key (lib.ts). Rows are current state, so writing the same thing
 // twice is harmless, and a runner that was offline writes each changed
 // row once when it's back.
-import { ConvexError, v, type GenericValidator } from 'convex/values';
+import { ConvexError, v, type GenericValidator, type Infer } from 'convex/values';
 import { internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from './_generated/server';
 import type { Doc, Id } from './_generated/dataModel';
 import { readGrant, type CloudGrant } from './cloudControl';
 import { internal } from './_generated/api';
-import { messageButton, projectTask, taskActivityItem, taskActivityPage, resetHint, runnerDefaults, screenKept, threadFields, updateFailedValidator, usagePool, usageResets, userPrefsPatch, userPrefsSnapshot, views } from './schema';
+import { messageButton, NOTE_CARD_KINDS, noteCardSent, type NoteCardKind, projectTask, taskActivityItem, taskActivityPage, resetHint, runnerDefaults, screenKept, taskBadgeValidator, threadFields, updateFailedValidator, usagePool, usageResets, userPrefsPatch, userPrefsSnapshot, views } from './schema';
 import { API_VERSION } from './version';
 import { badProjectTask, MAX_TASK_BYTES_PER_RUNNER, MAX_TASKS_PER_CALL, MAX_TASKS_PER_RUNNER, TASK_DOC_MAX, taskBytes } from '../runner/src/project-task-limits';
 import { endpointProblem } from './webPushEndpoint';
@@ -29,6 +29,7 @@ import { badMemoryFile, batchBytes, bumpOfferCount, clearMemoryAccess, findMemor
 import { pushFailing, pushOff } from './pushHealth';
 import { archiveSoon } from './boxHooks';
 import { UPLOAD_CLAIM_MS, newClaim } from './uploads';
+import { clearArchiveAllowed, discardTextUpload, dropNum, dropTextFile, pruneTextUploads } from './archiveFiles';
 import { issueToken as makeToken, issuePairingCode as makePairingCode, listTokens as allTokens, revokeToken as revokeOne, tokenInfo, tokenKind, MAX_DAYS } from './tokens';
 import {
   ACCESS_REQUEST_LIMITS,
@@ -331,7 +332,7 @@ async function threadRow(ctx: QueryCtx | MutationCtx, threadId: string) {
 // ids, and a runner that deleted the thread meanwhile doesn't retry for ever.
 // The owner key gets "none" too for a thread whose runner has a live key of
 // its own (ownerFenced), as actAs refuses it that runner.
-async function ownThread(ctx: QueryCtx | MutationCtx, caller: Caller, threadId: string): Promise<'yes' | 'none'> {
+export async function ownThread(ctx: QueryCtx | MutationCtx, caller: Caller, threadId: string): Promise<'yes' | 'none'> {
   const row = await threadRow(ctx, threadId);
   if (caller.owner) return (await ownerKeptOut(ctx, caller, threadId, row)) ? 'none' : 'yes';
   if (!row || !mayTouch(caller, row.runnerId, threadId)) return 'none';
@@ -373,7 +374,9 @@ async function claimable(ctx: QueryCtx | MutationCtx, caller: Caller, threadId: 
   const leftovers =
     (await ctx.db.query('messages').withIndex('by_thread_seq', (q) => q.eq('threadId', threadId)).first()) !== null ||
     (await ctx.db.query('shareImages').withIndex('by_thread_seq', (q) => q.eq('threadId', threadId)).first()) !== null ||
-    (await ctx.db.query('replyImages').withIndex('by_thread_seq', (q) => q.eq('threadId', threadId)).first()) !== null;
+    (await ctx.db.query('replyImages').withIndex('by_thread_seq', (q) => q.eq('threadId', threadId)).first()) !== null ||
+    (await ctx.db.query('archiveText').withIndex('by_thread_seq', (q) => q.eq('threadId', threadId)).first()) !== null ||
+    (await ctx.db.query('archiveMarks').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).first()) !== null;
   return mayClaim(caller, { claimedBy, leftovers, threadId });
 }
 
@@ -446,7 +449,8 @@ export const PICTURE_TABLES = ['shareImages', 'replyImages', 'projectIcons', 'he
 // A commandFiles row lasts only while its command waits or is taken (it goes
 // in endCommandFiles), so one is enough, and no command is read.
 export async function storageInUse(ctx: QueryCtx | MutationCtx, storageId: Id<'_storage'>): Promise<boolean> {
-  for (const table of [...PICTURE_TABLES, 'commandFiles', 'artifacts'] as const) {
+  // The archive's text files (archive.ts): never deleted from under their row.
+  for (const table of [...PICTURE_TABLES, 'commandFiles', 'artifacts', 'archiveText'] as const) {
     if (await ctx.db.query(table).withIndex('by_storageId', (q) => q.eq('storageId', storageId)).first()) return true;
   }
   // A box's save of its thread (boxes.ts boxSaved).
@@ -582,7 +586,7 @@ async function clearThread(ctx: MutationCtx, threadId: string, runnerId: string 
 
 // Nothing may be written under the id: its rows are still going, or it's
 // on its way to the owner (done, waiting for the takeover itself).
-async function closedId(ctx: QueryCtx | MutationCtx, threadId: string): Promise<boolean> {
+export async function closedId(ctx: QueryCtx | MutationCtx, threadId: string): Promise<boolean> {
   return (await clearingOf(ctx, threadId)) !== null;
 }
 
@@ -625,7 +629,7 @@ export function storedBytes(row: Record<string, unknown>): number {
 // (counting every row read, and a file's check for each picture). Nothing
 // new goes in under the id meanwhile (threadClears), so every row read is
 // deleted and each run starts again from the top. True: there's more.
-const CLEAR_TABLES = ['messages', 'shareImages', 'replyImages', 'heldPictures', 'eventBodies'] as const;
+const CLEAR_TABLES = ['messages', 'shareImages', 'replyImages', 'heldPictures', 'eventBodies', 'archiveText'] as const;
 async function clearRows(ctx: MutationCtx, threadId: string, budget: Budget): Promise<boolean> {
   const messages = new Map<string, number>();
   const bodies = new Map<string, number>();
@@ -652,11 +656,16 @@ async function clearRows(ctx: MutationCtx, threadId: string, budget: Budget): Pr
         more = true;
         break rows;
       }
-      await ctx.db.delete(row._id);
+      // An archive text row goes with its file (dropTextFile).
+      if (table !== 'archiveText') await ctx.db.delete(row._id);
       if (table === 'messages') {
         if (row.runnerId) messages.set(row.runnerId, (messages.get(row.runnerId) ?? 0) + storedBytes(row));
       } else if (table === 'eventBodies') {
         if (row.runnerId) bodies.set(row.runnerId, (bodies.get(row.runnerId) ?? 0) + docBytes(strippedBody(row as Doc<'eventBodies'>)));
+      } else if (table === 'archiveText') {
+        // Its file and its bytes in the archive's allowance, never the pictures'.
+        budget.bytes += await checkCost(ctx, budget);
+        await dropTextFile(ctx, row as Doc<'archiveText'>);
       } else {
         budget.bytes += await checkCost(ctx, budget);
         await deleteIfUnused(ctx, row.storageId);
@@ -665,6 +674,11 @@ async function clearRows(ctx: MutationCtx, threadId: string, budget: Budget): Pr
   }
   for (const [runnerId, bytes] of messages) await countMessageBytes(ctx, runnerId, -bytes);
   for (const [runnerId, bytes] of bodies) await countBodyBytes(ctx, runnerId, -bytes);
+  // With every file of it gone, how far it was uploaded goes too, and its number.
+  if (!more) {
+    for (const m of await ctx.db.query('archiveMarks').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).take(10)) await ctx.db.delete('archiveMarks', m._id);
+    await dropNum(ctx, threadId);
+  }
   return more;
 }
 
@@ -883,11 +897,12 @@ function fitThread<T extends Record<string, any>>(t: T): T | undefined {
   for (const f of ['title', 'preview', 'cwd', 'working', 'asked']) if (typeof out[f] === 'string') out[f] = cutBytes(out[f], f === 'title' ? 300 : CAP.threadText);
   if (typeof out.recap === 'string') out.recap = cutBytes(out.recap, CAP.recap);
   if (Array.isArray(out.looseEnds)) out.looseEnds = out.looseEnds.slice(0, 10).map((e: any) => ({ ...e, text: cutBytes(String(e.text ?? ''), 300) }));
-  // Offers' words are `next` rows, matched by the apps as they are: never cut.
+  // An older runner's offers (retired 18 Dec 2026) are left off: every
+  // follow-up is a follow-up now.
   if (out.doneTasks) {
-    const strip = out.doneTasks as { closes?: { title?: unknown }[]; offers?: unknown[] };
+    const strip = out.doneTasks as { closes?: { title?: unknown }[] };
     // Every close, as archiving closes every ticked one: the row's size cap drops the strip whole instead.
-    out.doneTasks = { closes: (strip.closes ?? []).map((c) => ({ ...c, title: cutBytes(String(c.title ?? ''), 300) })), offers: (strip.offers ?? []).slice(0, 20) };
+    out.doneTasks = { closes: (strip.closes ?? []).map((c) => ({ ...c, title: cutBytes(String(c.title ?? ''), 300) })) };
   }
   if (out.review && Array.isArray(out.review.findings)) {
     const cut = (s: unknown, n: number) => (typeof s === 'string' ? cutBytes(s, n) : undefined);
@@ -921,6 +936,11 @@ function fitThread<T extends Record<string, any>>(t: T): T | undefined {
   if (docBytes(out) > CAP.threadDoc && Array.isArray(out.asks) && out.asks.some((a: any) => a?.optionNotes)) {
     out.asks = out.asks.map(({ optionNotes: _notes, ...a }: any) => a);
   }
+  // A rule card's parts go next: its words say the same, as one sentence.
+  const withRule: Record<string, unknown>[] = Array.isArray(out.asks) ? out.asks : [];
+  if (docBytes(out) > CAP.threadDoc && withRule.some((a) => a?.rule)) {
+    out.asks = withRule.map(({ rule: _rule, ...a }) => a);
+  }
   // Keep nextPick/nextSuggested coherent with next (runner-key hygiene).
   if (!Array.isArray(out.next) || out.next.length < 2 || out.nextPick !== 'one') {
     delete out.nextPick;
@@ -931,16 +951,15 @@ function fitThread<T extends Record<string, any>>(t: T): T | undefined {
   ) {
     delete out.nextSuggested;
   }
-  // Another lab's review goes first, then the Tasks strip (its offers stay
-  // follow-ups), then the done card's loose ends: the Mac has them all, and
-  // the card still says Done without them.
+  // Another lab's review goes first, then the Tasks strip, then the done
+  // card's loose ends: the Mac has them all, and the card still says Done
+  // without them.
   for (const f of ['review', 'doneTasks', 'looseEnds', 'asks', 'next', 'links', 'projects']) {
     if (docBytes(out) <= CAP.threadDoc) break;
     delete out[f];
     if (f === 'next') {
       delete out.nextPick;
       delete out.nextSuggested;
-      // Its offers are rows of `next`, and its closes say nothing without them.
       delete out.doneTasks;
     }
   }
@@ -1021,10 +1040,37 @@ function fitWakeReason(out: Record<string, unknown>): void {
   out.wakeReason = cutBytes(line.length < reason.length ? `${line}…` : line, 200);
 }
 
+// A note's card (API 149) only on a note row, its kind one the apps draw
+// (one this backend doesn't know is "other"), its words cut to what a pill
+// and its box show: from any key, as the phones and the website draw it.
+const NOTE_KINDS: ReadonlySet<string> = new Set(NOTE_CARD_KINDS);
+const NOTE_FACTS = 8;
+function fitNoteCard(out: Record<string, unknown>): void {
+  if (out.noteCard === undefined) return;
+  const c = out.noteCard as { kind?: unknown; warning?: unknown; headline?: unknown; detail?: unknown; facts?: unknown } | null;
+  const headline = typeof c?.headline === 'string' ? c.headline.trim() : '';
+  if (out.role !== 'note' || !c || !headline) {
+    delete out.noteCard;
+    return;
+  }
+  const facts = (Array.isArray(c.facts) ? c.facts : [])
+    .slice(0, NOTE_FACTS)
+    .map((f: { label?: unknown; value?: unknown } | null) => ({ label: cutBytes(String(f?.label ?? ''), 60), value: cutBytes(String(f?.value ?? ''), 500) }))
+    .filter((f) => f.label && f.value);
+  out.noteCard = {
+    kind: (typeof c.kind === 'string' && NOTE_KINDS.has(c.kind) ? c.kind : 'other') as NoteCardKind,
+    ...(c.warning === true ? { warning: true } : {}),
+    headline: cutBytes(headline, 200),
+    ...(typeof c.detail === 'string' && c.detail.trim() ? { detail: cutBytes(c.detail, 300) } : {}),
+    ...(facts.length ? { facts } : {}),
+  };
+}
+
 function ownerMessage<T extends Record<string, unknown>>(m: T): T {
-  if (m.wakeReason === undefined) return m;
+  if (m.wakeReason === undefined && m.noteCard === undefined) return m;
   const out: Record<string, unknown> = { ...m };
   fitWakeReason(out);
+  fitNoteCard(out);
   return out as T;
 }
 
@@ -1041,11 +1087,14 @@ function fitMessage<T extends Record<string, any>>(m: T): T | undefined {
   if (Array.isArray(out.wokeBy)) out.wokeBy = out.wokeBy.slice(0, 5).map((w: any) => ({ kind: cutBytes(String(w?.kind ?? ''), 40), description: cutBytes(String(w?.description ?? ''), 200) }));
   if (Array.isArray(out.buttons)) out.buttons = out.buttons.slice(0, MESSAGE_BUTTONS).map((b: any) => fitButton(b));
   fitWakeReason(out);
+  fitNoteCard(out);
   // Only a user's message answers asks; a card has at most a handful.
   const cap = plan ? CAP.planDoc : CAP.messageDoc;
   // They repeat the start of the text, so they're what goes when the row
-  // wouldn't fit with them: the message is kept, drawn as plain text.
+  // wouldn't fit with them: the message is kept, drawn as plain text. So
+  // does a note's card: its pill is then a plain one.
   if (out.answers && docBytes(out) > cap) delete out.answers;
+  if (out.noteCard && docBytes(out) > cap) delete out.noteCard;
   return docBytes(out) <= cap ? (out as T) : undefined;
 }
 
@@ -1911,6 +1960,8 @@ export const heartbeat = mutation({
       // screenOf below, never refused.
       screen: v.optional(screenSent),
       taskWorkspace: v.optional(v.boolean()),
+      // API 148: the Tasks count for the phone and web (runner/src/task-badge.ts).
+      taskBadge: v.optional(taskBadgeValidator),
     }),
     // A box stopped by its save (runner/src/box-save.ts SaveHold): this
     // heartbeat makes no work, so it doesn't mark the box as holding any.
@@ -1992,7 +2043,13 @@ export const heartbeat = mutation({
     const { machineId, ...sent } = runner;
     runner = sent;
     if (caller.box) {
-      const { rpcUrl: _rpcUrl, taskWorkspace: _workspace, ...rest } = runner;
+      const { rpcUrl: _rpcUrl, taskWorkspace: _workspace, taskBadge: _badge, ...rest } = runner;
+      runner = rest;
+    }
+    // The Tasks badge (API 148) only with Tasks on and a sane count: one
+    // that isn't is dropped, never refused, so the heartbeat still lands.
+    if (runner.taskBadge && (!runner.taskWorkspace || !Number.isInteger(runner.taskBadge.count) || runner.taskBadge.count < 1 || runner.taskBadge.count > 1_000_000)) {
+      const { taskBadge: _dropped, ...rest } = runner;
       runner = rest;
     }
     if (boxRow) {
@@ -2338,9 +2395,14 @@ const messageDoc = v.object({
   pictures: v.optional(v.number()), // API 87: how many pictures a user's message came with
   answers: v.optional(v.array(v.object({ action: v.string(), answer: v.string() }))), // API 89: the asks a user's message answered
   wakeReason: v.optional(v.string()), // API 98: why the runner sent its own message
+  noteCard: v.optional(noteCardSent), // API 149: what a note's pill shows (fitNoteCard)
   at: v.string(),
   pagedAt: v.optional(v.number()), // an old phone asked for it (loadEarlier): phone:thread shows it for a day
 });
+
+// A message as it's stored: a note's card fitted (fitNoteCard), its kind one
+// the schema takes.
+type FittedMessage = Omit<Infer<typeof messageDoc>, 'noteCard'> & { noteCard?: Doc<'messages'>['noteCard'] };
 
 // Adds messages (text, and one line per tool call), keyed by seq so writing
 // one twice is harmless. Every message is kept (until API 2 only the newest
@@ -2381,7 +2443,8 @@ export const appendMessages = mutation({
       if (!isSeq(given.seq)) continue;
       // Cut to fit whole rather than refused (CAP): the runner cuts text at 8,000 characters itself.
       // The main Mac's too keeps a turn only of a turn id's shape (isTurnId).
-      const m = caller.owner ? ownerMessage(given.turn === undefined || isTurnId(given.turn) ? given : withoutTurn(given)) : fitMessage(given);
+      // Its card's kind is one the apps know after either (fitNoteCard).
+      const m = (caller.owner ? ownerMessage(given.turn === undefined || isTurnId(given.turn) ? given : withoutTurn(given)) : fitMessage(given)) as FittedMessage | undefined;
       if (!m) continue;
       let existing = await ctx.db
         .query('messages')
@@ -4772,6 +4835,13 @@ export const pruneFiles = machines.internalMutation({
       if (await storageInUse(ctx, o.storageId)) await ctx.db.patch(o._id, { attachedAt: now });
       else await deleteIfUnused(ctx, o.storageId);
     }
+    // The archive's uploads a day old, whichever key made them: one no row
+    // names is deleted and its bytes given back (archiveFiles.ts).
+    if (!full()) {
+      const n = await pruneTextUploads(ctx, Math.max(1, FILE_PRUNE_ROWS - rows));
+      rows += n;
+      bytes += n * FILE_CHECK_BYTES;
+    }
     // The phone's: a photo picked and never sent, or a ticket never used. One
     // still in a waiting command stays (deleteIfUnused) until that's over.
     for await (const u of ctx.db.query('phoneUploads').withIndex('by_issued', (q) => q.lt('issuedAt', cutoff))) {
@@ -5241,6 +5311,8 @@ async function makeRunnerKey(ctx: MutationCtx, runnerId: string, name: string, o
   // it may be a different Mac under the same id. It gets no memory either.
   await dropRunnerLogins(ctx, runnerId);
   await clearMemoryAccess(ctx, runnerId);
+  // Nor may it upload archive text until the owner allows it again.
+  await clearArchiveAllowed(ctx, runnerId);
   await ctx.db.insert('runnerKeys', { runnerId, keyHash: await sha256(key), name: label, createdAt: now });
   // It's no longer the main key's runner: off the phone's default at once,
   // not when it next heartbeats (phone.ts mainRunner).
@@ -5286,9 +5358,10 @@ export const revokeRunnerKey = mutation({
       await ctx.db.patch(row._id, { revokedAt: Date.now() });
       n++;
     }
-    // What it shared goes with it (dropRunnerLogins), and its memory switch.
+    // What it shared goes with it (dropRunnerLogins), its memory switch and its archive upload switch.
     await dropRunnerLogins(ctx, runnerId);
     await clearMemoryAccess(ctx, runnerId);
+    await clearArchiveAllowed(ctx, runnerId);
     return n;
   },
 });
@@ -5467,6 +5540,7 @@ export const auditRemove = mutation({
           await dropRunnerLogins(ctx, row.runnerId);
           // As revokeRunnerKey does: a key made for that id later starts from never chosen.
           await clearMemoryAccess(ctx, row.runnerId);
+          await clearArchiveAllowed(ctx, row.runnerId);
           n++;
         } else {
           await ctx.db.delete(row._id);
@@ -5564,6 +5638,28 @@ export async function purgeRunnerRows(ctx: MutationCtx, runnerId: string): Promi
       if (spent()) return false;
     }
   }
+  // Its archive text (convex/archive.ts): files left of threads already
+  // gone, marks, upload tickets (their files too), then its counts, its
+  // upload switch with them.
+  for await (const r of ctx.db.query('archiveText').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId))) {
+    read(r, 1);
+    await dropTextFile(ctx, r);
+    if (spent()) return false;
+  }
+  for await (const r of ctx.db.query('archiveMarks').withIndex('by_runner_thread', (q) => q.eq('runnerId', runnerId))) {
+    read(r, 1);
+    await ctx.db.delete('archiveMarks', r._id);
+    await dropNum(ctx, r.threadId);
+    if (spent()) return false;
+  }
+  for await (const u of ctx.db.query('archiveUploads').withIndex('by_runner_issued', (q) => q.eq('runnerId', runnerId))) {
+    read(u, 1);
+    await discardTextUpload(ctx, u);
+    await ctx.db.delete('archiveUploads', u._id);
+    if (spent()) return false;
+  }
+  const archiveUsage = await ctx.db.query('archiveUsage').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).unique();
+  if (archiveUsage) await ctx.db.delete('archiveUsage', archiveUsage._id);
   for await (const r of ctx.db.query('usageReadings').withIndex('by_runner_account', (q) => q.eq('runnerId', runnerId))) {
     read(r);
     await ctx.db.delete('usageReadings', r._id);
@@ -5788,7 +5884,7 @@ export const taskActivity = query({
 function checkTaskActivity(taskId: string, items: TaskActivity[]) {
   if (items.length > 20) throw new ConvexError({ kind: 'badArgs', message: 'Send at most 20 changes per task.' });
   for (const item of items) {
-    if (item.taskId !== taskId || !item.id || item.id.length > 200 || !isIsoTime(item.createdAt) || (item.threadId !== undefined && (!item.threadId || item.threadId.length > 200))) {
+    if (item.taskId !== taskId || !item.id || item.id.length > 200 || !isIsoTime(item.createdAt) || (item.threadId !== undefined && (!item.threadId || item.threadId.length > 200)) || (item.provider?.length ?? 0) > 40 || (item.model?.length ?? 0) > 100) {
       throw new ConvexError({ kind: 'badArgs', message: 'Invalid task activity.' });
     }
     if (!item.body.trim() || item.body.length > 2000) throw new ConvexError({ kind: 'badArgs', message: 'Write 1 to 2,000 characters.' });
@@ -5849,8 +5945,8 @@ export const deleteProjectTasks = mutation({
   },
 });
 
-export async function recordPhoneActivity(ctx: MutationCtx, runnerId: string, taskId: string, kind: TaskActivity['kind'], body: string) {
-  const item: TaskActivity = { id: crypto.randomUUID(), taskId, kind, body: clean(body.trim()), by: 'you', createdAt: new Date().toISOString() };
+export async function recordPhoneActivity(ctx: MutationCtx, runnerId: string, taskId: string, kind: TaskActivity['kind'], body: string, threadId?: string) {
+  const item: TaskActivity = { id: crypto.randomUUID(), taskId, kind, body: clean(body.trim()), by: 'you', ...(threadId ? { threadId } : {}), createdAt: new Date().toISOString() };
   checkTaskActivity(taskId, [item]);
   await ctx.db.insert('taskActivity', { runnerId, ...item });
   return item;

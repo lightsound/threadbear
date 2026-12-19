@@ -750,6 +750,27 @@ export function runnerUrl(cfg: Config, env: NodeJS.ProcessEnv = process.env): st
 
 export const paths = {
   secrets: (home: string) => path.join(home, 'secrets'),
+  // ask_secret's answers: a folder beside the data folder, not in it, so a
+  // thread below Full access can use the one it was given. Inside, its path
+  // would name the data folder, which the secrets guard refuses alongside
+  // any wildcard (a `?` in a URL, a `[` test) for what it could reach; a
+  // lexical exception for the answers was broken twice in review (17 Dec
+  // 2026). `.asked-Threadbear`: no spelling of the data folder is part of it,
+  // nor its path a prefix (`.threadbear-asked` beside `.threadbear` was:
+  // Opus's review, 18 Dec 2026).
+  // Beside the real folder, where the data folder is a link (one on another
+  // volume keeps its answers there too), and without the name's own leading
+  // dots (/data/.threadbear's is /data/.asked-threadbear). SecretStore falls
+  // back to secrets/asked where this can't be its own folder.
+  answers: (home: string) => {
+    let real = path.resolve(home);
+    try {
+      real = process.platform === 'win32' ? fs.realpathSync.native(real) : fs.realpathSync(real);
+    } catch {
+      // not there yet: as written
+    }
+    return path.join(path.dirname(real), `.asked-${path.basename(real).replace(/^\.+/, '') || 'threadbear'}`);
+  },
   token: (home: string) => path.join(home, 'secrets', 'runner-token'),
   threads: (home: string) => path.join(home, 'threads'),
   thread: (home: string, id: string) => path.join(home, 'threads', id),

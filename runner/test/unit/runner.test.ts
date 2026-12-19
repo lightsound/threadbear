@@ -3192,7 +3192,6 @@ test('Persistent once survives a fresh retry of the same message after a missing
 
 test('Send fast once follows only the requested turn and provider', () => {
   const home = tmpDir();
-  fs.writeFileSync(path.join(home, 'runner.json'), JSON.stringify({ experiments: { sendFastOnce: true } }));
   const accounts = new FakeAccounts();
   accounts.learn('claude-3', { models: [{ id: 'opus', model: 'claude-opus-5-5', title: 'Opus', supportsFastMode: true }] });
   const h = makeHarness(home, {}, { accounts });
@@ -3213,9 +3212,9 @@ test('Send fast once follows only the requested turn and provider', () => {
   assert.equal(s.sent.at(-1)?.fastOnce, true);
 });
 
-test('Send fast once cannot enable paid speed when the experiment is off', () => {
+test('Send fast once cannot enable paid speed on a model without Fast', () => {
   const accounts = new FakeAccounts();
-  accounts.learn('claude-3', { models: [{ id: 'opus', model: 'claude-opus-5-5', title: 'Opus', supportsFastMode: true }] });
+  accounts.learn('claude-3', { models: [{ id: 'opus', model: 'claude-opus-5-5', title: 'Opus' }] });
   const h = makeHarness(tmpDir(), {}, { accounts });
   create(h, { model: 'opus', fastOnce: 'claude' });
   assert.equal(h.adapter.last.sent[0].fastOnce, undefined);

@@ -231,6 +231,11 @@ and everything under it, doesn't reach it. On 18 Nov a landing waited
 and a few minutes in the agent's two-hour limit killed it, losing the
 check for all nine.
 
+That only holds once the landing has the lock: a thread waiting on its own
+`tb land` ends its turn without snooze (snoozing or archiving stops the
+`tb land`, and one still in the line leaves it), and gets a turn when it
+ends.
+
 - Stopped (SIGTERM, SIGINT, SIGHUP) before the landing holds the lock,
   the `tb land` passes the signal on, and the landing leaves the line and
   says so, as below. Killed outright, the landing notices its `tb` has

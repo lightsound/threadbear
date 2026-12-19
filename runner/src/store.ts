@@ -7,9 +7,10 @@ import { atomicWriteFileSync, readJsonSync } from './fsutil.ts';
 import { paths } from './config.ts';
 import type { WorktreeRecord } from './worktrees.ts';
 import type { LateChecks, WakeWhen } from './wake-when.ts';
-import type { RuleAsk } from './rule-cards.ts';
+import { askRuleOf, type RuleAsk } from './rule-cards.ts';
 import type { ThreadMoving } from './moves.ts';
 import type { SiblingNote } from './cross-thread.ts';
+import type { CouncilRecord } from './council.ts';
 
 // Review by another lab's ledger as the runner keeps it: what goes on the
 // card (LabReviewLedger), plus where it is. delivered: the latest round's
@@ -140,13 +141,23 @@ export function normaliseRecord(rec: Record<string, unknown>, trackChanged = tru
       delete rec.needs.nextSuggested;
     }
   }
+  // An ask's rule parts are drawn and sent on as text: one that isn't goes
+  // (its card's click is then refused, as it isn't what the proposal says).
+  if (isObject(rec.needs) && Array.isArray(rec.needs.asks)) {
+    for (const a of rec.needs.asks) {
+      if (!isObject(a) || a.rule === undefined) continue;
+      const rule = askRuleOf(a.rule);
+      if (rule) a.rule = rule;
+      else delete a.rule;
+    }
+  }
   // looseEnds is drawn from its ends; one without them is no check. The
   // Highlights need both their lists, so without either they start again.
   if (isObject(rec.looseEnds) && !Array.isArray(rec.looseEnds.ends)) delete rec.looseEnds;
   // Rule asks are read by their card's seq, each by its index, proposal and words.
   if (isObject(rec.ruleAsks)) {
     // Each is signed and checked against the signed proposal before Add does anything (rule-cards.ts).
-    const items = Array.isArray(rec.ruleAsks.items) ? rec.ruleAsks.items.filter((h: Record<string, unknown>) => Number.isInteger(h.index) && typeof h.id === 'string' && typeof h.question === 'string' && typeof h.rel === 'string' && typeof h.where === 'string' && Array.isArray(h.lines) && h.lines.every((l) => typeof l === 'string') && (h.more === undefined || Number.isInteger(h.more)) && (h.project === undefined || (isObject(h.project) && typeof h.project.id === 'string' && typeof h.project.title === 'string' && (h.project.folder === undefined || typeof h.project.folder === 'string'))) && (h.sig === undefined || typeof h.sig === 'string')) : [];
+    const items = Array.isArray(rec.ruleAsks.items) ? rec.ruleAsks.items.filter((h: Record<string, unknown>) => Number.isInteger(h.index) && typeof h.id === 'string' && typeof h.question === 'string' && typeof h.rel === 'string' && typeof h.where === 'string' && Array.isArray(h.lines) && h.lines.every((l) => typeof l === 'string') && (h.replaces === undefined || (Array.isArray(h.replaces) && h.replaces.every((l) => typeof l === 'string'))) && (h.show === undefined || askRuleOf(h.show) !== undefined) && (h.more === undefined || Number.isInteger(h.more)) && (h.project === undefined || (isObject(h.project) && typeof h.project.id === 'string' && typeof h.project.title === 'string' && (h.project.folder === undefined || typeof h.project.folder === 'string'))) && (h.sig === undefined || typeof h.sig === 'string')) : [];
     if (typeof rec.ruleAsks.seq !== 'number' || !items.length) delete rec.ruleAsks;
     else rec.ruleAsks.items = items;
   }
@@ -336,7 +347,9 @@ export type ThreadRecord = {
   // A null verdict records a missing one. Only old waits omit the field.
   // `by`: the waiting thread's access when it said to wait (hibernation.ts,
   // mayHear): what it asked to hear isn't passed on once it has more.
-  waitingOn?: { threadId: string; title: string; until?: string; seq?: number; review?: true; by?: { mode: PermissionMode }; done?: { at: string; how: 'finished' | 'met' | 'archived' | 'deleted'; reply?: string; why?: string; verdict?: ReviewVerdict | null; edited?: string[]; outside?: string } }[];
+  // `council`: one of its council's threads (runner/council.ts), whose
+  // finish wakes nobody: the council ends the wait itself.
+  waitingOn?: { threadId: string; title: string; until?: string; seq?: number; review?: true; council?: true; by?: { mode: PermissionMode }; done?: { at: string; how: 'finished' | 'met' | 'archived' | 'deleted'; reply?: string; why?: string; verdict?: ReviewVerdict | null; edited?: string[]; outside?: string } }[];
   // Hibernating until Mike's app restarts onto what its turn landed
   // (wait_for_app_restart), not for him: sent as awaitingAppRestart, so the
   // app keeps it under Running. Cleared with the rest of a wait.
@@ -357,6 +370,11 @@ export type ThreadRecord = {
   // review of its own; labReviews counts the reviews since Mike last wrote.
   reviewOf?: string;
   labReviews?: number;
+  // A council (council.ts, runner/council.ts): `council` is the latest one
+  // this thread asked for with /council, running or over, and `councilOf`
+  // is set on a seat's or the chair's thread (the thread that asked).
+  council?: CouncilRecord;
+  councilOf?: string;
   // The ledger of the review under way (lab-review.ts, LabLedger): its
   // findings and the agent's answers, until Mike next writes.
   labReview?: LabLedger;

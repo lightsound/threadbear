@@ -328,7 +328,7 @@ pub fn child_line(t: &ThreadSummary, now_ms: i64) -> (String, bool) {
             .iter()
             .flatten()
             .find(|a| a.ticked != Some(true) && !a.action.trim().is_empty())
-            .map(|a| a.action.trim().to_string());
+            .map(|a| a.preview_words().trim().to_string());
         let said = ask
             .or_else(|| first_line(&t.preview))
             .unwrap_or_else(|| "Needs you".into());

@@ -14,15 +14,6 @@ pub struct ReadyTask {
     pub expires_at: i64,
 }
 
-/// The done card's follow-up row a task was saved from (`offer`, local to
-/// its runner: docs/protocol/task-workspace.md, "Offers on the done card").
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TaskOffer {
-    pub thread_id: String,
-    pub text: String,
-}
-
 /// One of the user's tasks an agent has finished: it closes when they
 /// archive that thread, unless they untick it on the done card first (`on`).
 /// Local to its runner (docs/protocol/task-workspace.md, "Closing with the
@@ -34,23 +25,23 @@ pub struct TaskClosing {
     pub on: bool,
 }
 
-/// A follow-up that offers a task to keep: it starts "Track: ". The rest
-/// is the task, or `None` for any other row.
-pub fn track_offer(row: &str) -> Option<&str> {
-    let head = row.get(..6)?;
-    let rest = row[6..].trim();
-    (head.eq_ignore_ascii_case("track:") && !rest.is_empty()).then_some(rest)
-}
-
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectTask {
     #[serde(default, deserialize_with = "crate::wire::field")]
     pub ready: Option<ReadyTask>,
     #[serde(default, deserialize_with = "crate::wire::field")]
-    pub offer: Option<TaskOffer>,
-    #[serde(default, deserialize_with = "crate::wire::field")]
     pub closing: Option<TaskClosing>,
+    /// The fields the runner's small model filled in from what was typed
+    /// (`list`, `priority`, `projects`, `tags`, `due`, `kind`), until someone
+    /// changes them. Local to its runner (runner/src/task-autofill.ts).
+    #[serde(default)]
+    pub auto_filled: Vec<String>,
+    /// The fields that model is filling in right now, from the save until
+    /// it answers (`title` too, for long text): drawn greyed out until they
+    /// land. Local to its runner.
+    #[serde(default)]
+    pub auto_filling: Vec<String>,
     pub id: String,
     pub number: u32,
     pub project_id: String,
@@ -288,6 +279,11 @@ pub enum ThreadLive {
 }
 
 impl ProjectTask {
+    /// Whether the runner's model is still filling in `field` (`auto_filling`).
+    pub fn filling(&self, field: &str) -> bool {
+        self.auto_filling.iter().any(|f| f == field)
+    }
+
     /// project_id is the storage key and stays put when a task is refiled.
     pub fn memberships(&self) -> &[String] {
         self.project_ids.as_deref().unwrap_or_else(|| {
@@ -602,6 +598,20 @@ pub fn subtasks_of<'a>(tasks: &'a [ProjectTask], parent_id: &str) -> Vec<&'a Pro
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_task_says_which_fields_the_model_is_still_filling() {
+        let t: ProjectTask = serde_json::from_value(task(
+            "a",
+            1,
+            "todo",
+            json!({ "autoFilling": ["title", "due"], "autoFilled": ["projects"] }),
+        ))
+        .unwrap();
+        assert!(t.filling("title") && t.filling("due") && !t.filling("projects"));
+        let plain: ProjectTask = serde_json::from_value(task("b", 2, "todo", json!({}))).unwrap();
+        assert!(plain.auto_filling.is_empty() && !plain.filling("title"));
+    }
 
     fn task(id: &str, n: u32, state: &str, extra: Value) -> Value {
         let mut v = json!({ "id": id, "number": n, "projectId": "p", "type": "task", "title": format!("T{n}"), "state": state, "threadIds": [], "order": n, "by": "agent", "rev": 1, "createdAt": "", "updatedAt": "" });

@@ -179,6 +179,22 @@ pub(crate) fn choose_images(
     window: &gpui_kit::Window,
     cx: &mut gpui_kit::App,
 ) -> impl std::future::Future<Output = Result<Option<Vec<PathBuf>>, String>> {
+    use futures::future::{ready, Either};
+    if let Some(path) =
+        std::env::var_os("THREADBEAR_TEST_ATTACHMENT").filter(|_| crate::scripted::scripted())
+    {
+        return Either::Left(ready(
+            image_selection(svg_previews, vec![path.into()]).map(Some),
+        ));
+    }
+    Either::Right(choose_native_images(svg_previews, window, cx))
+}
+
+fn choose_native_images(
+    svg_previews: bool,
+    window: &gpui_kit::Window,
+    cx: &mut gpui_kit::App,
+) -> impl std::future::Future<Output = Result<Option<Vec<PathBuf>>, String>> {
     #[cfg(target_os = "macos")]
     {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};

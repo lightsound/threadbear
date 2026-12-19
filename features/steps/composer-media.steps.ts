@@ -68,7 +68,7 @@ async function drop(world: ThreadbearWorld, kind: string, picture: string, vanis
 }
 
 When('I drop a temporary SVG and its source disappears', async function (this: ThreadbearWorld) {
-  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'threadbear-logo-'));
+  const folder = fs.mkdtempSync(path.join(this.app.getAppTempDir(), 'threadbear-logo-'));
   const temp = path.join(folder, 'logo.svg');
   fs.copyFileSync(logo, temp);
   try {
@@ -78,7 +78,7 @@ When('I drop a temporary SVG and its source disappears', async function (this: T
 });
 
 When('I drop a temporary screenshot and its source disappears', async function (this: ThreadbearWorld) {
-  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'threadbear-screenshot-'));
+  const folder = fs.mkdtempSync(path.join(this.app.getAppTempDir(), 'threadbear-screenshot-'));
   const screenshot = path.join(folder, 'Screenshot.png');
   fs.copyFileSync(sample, screenshot);
   try {

@@ -541,3 +541,33 @@ Only runners explicitly allowed to handle approvals can request pending
 calls and return a one-time decision. The host checks enrollment, service
 access, provider and thread on each request. The runner uses its existing
 approval card in the originating thread. A decision never starts a new call.
+
+**The host's own tools.** Beside each service's tools (`<prefix>__<tool>`) a
+session's MCP grant lists the host's: `connectors__status`,
+`connectors__await_approval` and, for a session with at least one service,
+`connectors__search` and `connectors__open` (`connectors_search` and so on
+for a client on the `_` naming). They come with the grant, so a thread on
+another runner has them with nothing more to send
+(`connector-engine/src/gateway.ts`, `search.ts`).
+
+- `connectors__search` takes `query`, and optionally `keywords` (strings),
+  `since` and `until` (`YYYY-MM-DD`, the host's time zone), `sources`
+  (service prefixes) and `limit` (per service, 4 unless given, 10 at most).
+  Unknown arguments are ignored. It answers in plain text: a `Keywords:`
+  line, a `## <service>` heading per service with one `- title · who · when
+  [<ref>]` line and an indented snippet per result, then `Nothing found in:`
+  and `Couldn't search:` lines, then one line naming the open tool and the
+  time zone, and one saying to search again with other words if the thing
+  isn't there.
+- `connectors__open` takes a `ref` and optionally `find`, `offset` and
+  `maxChars` (6000 unless given, 20000 at most). It answers with a header
+  line (title, length, the range shown and the offset to go on from), an
+  empty line, then the text.
+- A ref is `<prefix>:<id>`: a mail thread id, a calendar event id, a Notion
+  page id, Slack's `<channel>/<ts>`, a chat's `<chatId>@<sentAt>` (split on
+  the last `@`, as a chat id can hold one), or the id a `context_search`
+  service gave.
+- Each call either tool makes gets the policy decision and the call log row
+  a direct call would. One that isn't allowed outright is skipped, never
+  held for approval, and a service the session can't use is never called.
+  The whole search or open counts as one call against the per-agent limit.

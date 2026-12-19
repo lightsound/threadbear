@@ -212,3 +212,11 @@ Feature: Pictures from other Mac apps
   Scenario: Redirects cannot fetch another local service
     When I drop a picture URL redirecting to a different local service
     Then the link has not been fetched
+
+  @composer.plus
+  Scenario: Attaching a picture from the menu bar keeps the draft
+    When I type "See the picture " in the composer
+    And I choose "Attach Images or Markdown…" from the menu bar
+    Then the composer holds 1 picture
+    When I press Return
+    Then the transcript shows my message "See the picture [Picture 1]"

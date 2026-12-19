@@ -61,6 +61,7 @@ pub(crate) enum TaskMenuAction {
     FilterProjects(crate::task_workspace::ProjectFilter),
     SortTasks(threadbear_core::task_view::TaskSort),
     GroupTasks(threadbear_core::task_view::TaskGroup),
+    LayTasksOut(threadbear_core::task_calendar::TaskLayout),
     ToggleShown(crate::task_workspace::Shown),
     ToggleProject {
         project_id: String,
@@ -133,13 +134,13 @@ pub(crate) struct TaskUndo {
 
 #[derive(Default)]
 pub(crate) struct TasksState {
-    /// Task offers on done cards being saved now: (thread id, row text).
-    pub(crate) offers_saving: HashSet<(String, String)>,
     pub(crate) activity: crate::task_activity::TaskActivityState,
     /// The runner has the experiment on (`tasks.list`'s `on`).
     pub(crate) on: bool,
     pub(crate) workspace: bool,
     pub(crate) page: crate::task_workspace::Workspace,
+    /// The Tasks button's right-click popover (`task_badge.rs`).
+    pub(crate) badge_popover: Option<FocusHandle>,
     // Secondary project views never duplicate the authoritative storage groups.
     pub(crate) memberships: std::cell::OnceCell<HashMap<String, Vec<ProjectTask>>>,
     pub(crate) by_project: HashMap<String, Vec<ProjectTask>>,
@@ -166,7 +167,8 @@ pub(crate) struct TasksState {
     pub(crate) title_edit: Option<TaskTitleEdit>,
     pub(crate) details_edit: Option<TaskDetailsEdit>,
     pub(crate) custom_list_input: Option<(String, Entity<InputState>, Subscription)>,
-    pub(crate) due_input: Option<(String, Entity<InputState>, Subscription)>,
+    pub(crate) due_picker: Option<crate::due_calendar::DuePicker>,
+    pub(crate) due_closed_outside: crate::due_calendar::ClosedOutside,
     pub(crate) link_input: Option<(String, Entity<InputState>, Subscription)>,
     pub(crate) subtask_inputs: HashMap<String, (Entity<InputState>, Subscription)>,
     /// Resolution-note fields for open questions.
@@ -177,6 +179,9 @@ pub(crate) struct TasksState {
     pub(crate) last_undo: Option<TaskUndo>,
     next_undo: u64,
     pub(crate) generation: u64,
+    /// Each thread's most pressing open task, for the Inbox's rows and its
+    /// Priority first order (inbox_priority.rs), and what it was built from.
+    pub(crate) thread_index: crate::inbox_priority::ThreadIndexCache,
     list_generation: u64,
     updated_during_load: HashSet<String>,
     optimistic_during_load: HashMap<String, ProjectTask>,
@@ -1083,7 +1088,7 @@ impl Threadbear {
             self.tasks.title_edit = None;
             self.tasks.details_edit = None;
             self.tasks.custom_list_input = None;
-            self.tasks.due_input = None;
+            self.tasks.due_picker = None;
             self.tasks.link_input = None;
             self.tasks.drawer_scroll.set_offset(Point::default());
         }
@@ -1104,7 +1109,7 @@ impl Threadbear {
         self.tasks.title_edit.is_some()
             || self.tasks.details_edit.is_some()
             || self.tasks.custom_list_input.is_some()
-            || self.tasks.due_input.is_some()
+            || self.tasks.due_picker.is_some()
             || self.tasks.link_input.is_some()
     }
 
@@ -1212,6 +1217,11 @@ impl Threadbear {
             }
             TaskMenuAction::GroupTasks(group) => {
                 self.settings.saved.task_group = Some(group);
+                self.save_settings_soon(cx);
+                cx.notify();
+            }
+            TaskMenuAction::LayTasksOut(layout) => {
+                self.settings.saved.task_layout = Some(layout);
                 self.save_settings_soon(cx);
                 cx.notify();
             }
@@ -2392,7 +2402,7 @@ impl Threadbear {
                 .id(SharedString::from(format!("task-tick-{}", task.id)))
                 .flex_none()
                 .cursor_pointer()
-                .child(status_icon(status, cx)),
+                .child(status_or_filling(task, status, cx)),
             if pending {
                 "Adding it"
             } else if closed {
@@ -2470,6 +2480,7 @@ impl Threadbear {
                     .truncate()
                     .text_size(px(style::size::LABEL))
                     .when(closed, |s| s.text_color(faint).line_through())
+                    .when(task.filling("title"), |s| s.text_color(faint).italic())
                     .child(task.title.clone()),
             )
             .child(
@@ -2743,6 +2754,46 @@ pub(crate) fn status_color(status: Status, cx: &App) -> Hsla {
         Status::Waiting | Status::Todo | Status::Dropped => style::faint_text(cx),
         Status::Done => style::added_text(cx),
     }
+}
+
+/// A grey bar pulsing where a value will go while the runner's model fills
+/// it in (`ProjectTask::auto_filling`), as the sidebar's loading rows do.
+/// `look` is `filling_look(cx)`, taken before any closure that draws one.
+pub(crate) fn filling_bar(
+    id: impl Into<ElementId>,
+    width: f32,
+    (color, still): (Hsla, bool),
+) -> AnyElement {
+    let bar = div()
+        .flex_none()
+        .w(px(width))
+        .h(px(14.))
+        .rounded(px(5.))
+        .bg(color);
+    if still {
+        return bar.into_any_element();
+    }
+    bar.with_animation(
+        id,
+        Animation::new(Duration::from_millis(1400))
+            .repeat()
+            .with_easing(bounce(ease_in_out)),
+        |el, delta| el.opacity(1. - delta * 0.6),
+    )
+    .into_any_element()
+}
+
+/// The bar's colour, and whether it holds still (Reduce motion).
+pub(crate) fn filling_look(cx: &App) -> (Hsla, bool) {
+    (style::primary_opacity(cx, 0.09), cx.reduce_motion())
+}
+
+/// The status mark, or a small turning arc while the model fills it in.
+pub(crate) fn status_or_filling(task: &ProjectTask, status: Status, cx: &App) -> AnyElement {
+    if task.auto_filling.is_empty() || task.state.closed() {
+        return status_icon(status, cx);
+    }
+    crate::spinner::TurningArc::new(12., style::secondary_text(cx)).into_any_element()
 }
 
 /// A task's status as a small mark: an empty ring to do, a half-filled one in

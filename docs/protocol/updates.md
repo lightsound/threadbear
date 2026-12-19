@@ -795,10 +795,15 @@ checks). Quoted text and a heredoc's body aren't read as code, except a
 shell's `-c` script (`bash -lc` too), ssh's remote command, a `"$(…)"`
 substitution and a heredoc a shell or ssh reads; a quoted number is kept,
 so `sleep "60"` is still a minute. The text is read in linear
-time, as the hook runs on the runner's event loop. The reason tells the agent to wait
+time, as the hook runs on the runner's event loop. The reason tells the two
+waits apart. For a job the turn itself started in the background (its own
+`tb land`, a build), the agent ends its turn without `snooze` and gets a
+turn when the job ends: snoozing would stop the job, and a `tb land` still
+waiting in the queue would leave it (on 18 Dec one was lost that way). For
+something outside the CLI (CI, a deploy, another thread, a time) it waits
 with `schedule_message` on a cron (a one-off whose check prints nothing is
 done for good, which would drop the wait) and a `check` that prints once
-it's ready, then end its turn with `snooze`, so the thread hibernates and
+it's ready, then ends its turn with `snooze`, so the thread hibernates and
 the check wakes it. A
 short wait it will use within its turn (a server starting) goes through
 when the command carries `# short wait`. Codex's shell has no hook to

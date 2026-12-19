@@ -92,7 +92,11 @@ export type BriefAuthority = {
   foldersAdded?: string[];
   foldersRemoved?: string[];
 };
-export type StoredIcon = ProjectIcon & { hash?: string };
+// `repoBest`, on an agent's choice only: the best picture the project's
+// folders had when the librarian first saw that choice (`<path>\0<hash>`,
+// '' for none). A different one turning up later is a new icon of the
+// repo's own, and takes over from the agent's (librarian.ts).
+export type StoredIcon = ProjectIcon & { hash?: string; repoBest?: string };
 
 // What Mike or an agent chooses: a picture, a symbol, or neither to go
 // back to the one the librarian finds.
@@ -763,6 +767,25 @@ export class Projects {
     return this.putIcon(rec, { ...rec.icon, ...update, updatedAt: this.iso() });
   }
 
+  // The repo's best picture as the librarian saw it beside an agent's
+  // choice (StoredIcon's repoBest). Not saved again when it's the same.
+  noteRepoBest(projectId: string, best: string): void {
+    const rec = this.items.get(projectId);
+    if (!rec?.icon || rec.icon.by !== 'agent' || rec.icon.repoBest === best) return;
+    this.items.set(rec.id, { ...rec, icon: { ...rec.icon, repoBest: best } });
+    this.save();
+  }
+
+  // An agent's choice, given up for a new icon of the repo's own: back to
+  // automatic, and the librarian puts that one in. Never Mike's choice.
+  releaseAgentIcon(projectId: string): boolean {
+    const rec = this.items.get(projectId);
+    if (!rec?.icon || rec.icon.by !== 'agent') return false;
+    removeIcons(this.iconDir, rec.id);
+    this.putIcon(rec, undefined);
+    return true;
+  }
+
   // Mike's or an agent's choice: a picture file (copied in), an SF Symbol,
   // or neither for automatic again, which the librarian fills in soon.
   async chooseIcon(projectId: string, choice: IconChoice, by: ProjectMaker): Promise<Project> {
@@ -815,7 +838,7 @@ export class Projects {
     const { icon, briefCeiling: _c, briefKept: _k, ...rest } = p;
     const out: Project = { ...rest, threadCount: count };
     if (icon) {
-      const { hash: _hash, ...shown } = icon;
+      const { hash: _hash, repoBest: _best, ...shown } = icon;
       out.icon = shown;
     }
     if (last) out.lastActivityAt = last;

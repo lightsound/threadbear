@@ -272,3 +272,16 @@ Feature: The open card in the composer
     Then the card in the composer asks "1. Check who gets the beta"
     And the card in the composer asks "2. When should the beta go out?"
     And ask 1 on the card is answered "something else: \"Only internal testers\""
+
+  # A rule an agent wants changed (propose_rule with the line it replaces):
+  # a short question, the old line in a block struck through, the new one in
+  # a block under it, and the rule's own button beside Skip.
+  @card.needsyou @card.answers
+  Scenario: A rule change shows the old rule and the new one under the question
+    When I open the thread "Ship the beta to TestFlight"
+    And the next turn asks to replace one of my rules
+    Then the rule card asks "Replace this rule in your global rules?"
+    And the rule card takes out "- For a Slack link, run slack-read."
+    And the rule card puts in "- For a Slack link, try the connector first, then slack-read."
+    When I pick answer 1 of ask 1 on the card
+    Then ask 1 on the card is answered "Replace"

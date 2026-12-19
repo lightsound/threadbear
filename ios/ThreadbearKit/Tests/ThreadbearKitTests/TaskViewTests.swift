@@ -121,3 +121,54 @@ struct TaskViewTests {
         #expect(TaskView.added(t) != nil)
     }
 }
+
+/// The New task box's text, as the Mac's task_capture.rs tests it.
+struct TaskCaptureTests {
+    @Test func shortTextIsTheTitleAndLongTextSavesWithARoughOne() {
+        let short = TaskCapture.captured("  Fix the login bug ")
+        #expect(short == CapturedTask(title: "Fix the login bug", details: nil, autoTitle: false))
+
+        let said = "I need to register for the Acme drone photo offer so we can make some money from my pics."
+        let long = TaskCapture.captured(said)
+        #expect(long == CapturedTask(title: "Register for the Acme drone photo offer", details: said, autoTitle: true))
+    }
+
+    @Test func aSecondLineMeansTheRunnerTitlesIt() {
+        let task = TaskCapture.captured("Pick a venue\nSomewhere near the station")
+        #expect(task.title == "Pick a venue")
+        #expect(task.autoTitle)
+    }
+
+    @Test func roughTitlesKeepQuestionsAndFitTheRunnerLimit() {
+        #expect(TaskCapture.roughTitle("Should we move the backups to Postgres? It keeps falling over at night")
+            == "Should we move the backups to Postgres?")
+        let title = TaskCapture.roughTitle("look into why the phone app shows the Mac as offline after three minutes even when it is fine")
+        #expect(title == "Look into why the phone app shows the Mac as offline after")
+        #expect(title.utf16.count <= TaskCapture.keepAsTitle)
+        let emoji = TaskCapture.roughTitle(String(repeating: "🌱", count: 70))
+        #expect(emoji.utf16.count <= TaskCapture.keepAsTitle && !emoji.isEmpty)
+    }
+
+    @Test func everyChipLeftAloneIsFilledInAndPickedOnesAreSent() {
+        var picks = TaskPicks()
+        picks.priority = .chosen("high")
+        picks.projects = .chosen(["p1"])
+        picks.kind = .chosen(nil)
+        let task = TaskCapture.newTask("Fix the login bug", picks: picks)
+        #expect(task.title == "Fix the login bug" && task.details == nil)
+        #expect(task.priority == "high" && task.projectIds == ["p1"] && task.kind == nil)
+        #expect(task.autoFields == [.list, .tags, .due])
+
+        let long = TaskCapture.newTask("Book the van for Saturday. We need it for the market stall tables", picks: TaskPicks())
+        #expect(long.autoFields == TaskAutoField.allCases)
+        #expect(long.title == "Book the van for Saturday")
+        #expect(long.details == "Book the van for Saturday. We need it for the market stall tables")
+    }
+
+    @Test func dueDatesAreDays() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "Australia/Perth")!
+        let date = ISO8601DateFormatter().date(from: "2026-12-19T20:00:00Z")!
+        #expect(TaskCapture.dueString(date, calendar: cal) == "2026-12-20")
+    }
+}

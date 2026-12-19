@@ -57,6 +57,12 @@ host start, except for the runner allowlist, which is checked on every request.
 {"id":"example","title":"Example","prefix":"example","type":"http","url":"https://example.org/mcp","auth":{"type":"bearer"}}
 ```
 
+The host refuses every private address, its own computer's included. For an
+MCP server that runs on the host's own computer, add `"local": true` and
+give its `http://127.0.0.1:<port>/…` address, in numbers, not `localhost`.
+A local service takes a token or no sign-in. The host talks to that one
+address and port only, and refuses a redirect anywhere else.
+
 For remote MCP servers, the host counts bytes after decompression. It stops
 reading at 12 MiB per HTTP response, including a streamed response. A tool
 result still has to fit in 10 MiB. If it doesn't fit, ask for a smaller page.
@@ -107,6 +113,72 @@ the names your server uses. To require approval for every call on a new service,
 `config/policy.json`. Local requests appear as one-time approvals in the
 thread. When switching providers, keep the approval ID to check the same
 request. Repeating a completed send is a new request.
+
+## One search across your services
+
+Agents get two more tools from the host: `connectors__search` looks in every
+service the session can use at once, and `connectors__open` reads one result.
+A search answers with a few short results from each service (title, who,
+when and a snippet), each ending in a ref such as `[gmail:18c2f]`. The agent
+passes that ref to open, which returns the item as plain text, a piece at a
+time, or just the places that match some words.
+
+These services take part: the built-in Gmail and Google Calendar, Notion,
+Slack (public channels), a messages service that lists `search_messages` and
+`read_chat` tools, and any service that follows the contract below. The host
+picks by what a connected service is and which tools it lists, so a second
+account of the same kind joins by itself. Other services are left out and
+keep their own tools.
+
+A search never reaches further than the session could. Each call it makes is
+checked against your policy and written to the call history, like any call
+from that agent. A call your policy would ask you about, or deny, is skipped
+instead of held, and the answer says that service wasn't searched. A service
+that takes more than 12 seconds or fails is named in one line and the rest
+still answer. The whole search counts as one of the agent's calls. `since`
+and `until` are read in the host's time zone, and times in results are
+shown in it.
+
+Each service is asked in the way it answers best. Mail and calendars match
+words, not meaning, so the question is turned into a few keywords and tried
+in several combinations. A calendar is asked from 90 days back to 60 days
+ahead unless dates are given. The same invite in two accounts shows once.
+
+A thing worded differently from the keywords is missed by a service that
+matches words, so the answer ends by telling the agent to search again
+with other words if what it wanted isn't there.
+
+### Notion data sources of your own
+
+A Notion workspace search can bury one kind of page (recorded calls, say)
+under everything else. To have a data source searched for itself, under its
+own heading, create `config/search.json`:
+
+```json
+{"notionDataSources":[{"service":"notion","url":"collection://PASTE_ID_HERE","label":"Recorded calls"}]}
+```
+
+`service` is the Notion service's ID, `url` is the data source's
+`collection://` address (Notion's fetch tool shows it for a database) and
+`label` is the heading. The file is optional and nothing ships in it. If it
+can't be read, the host starts without it and every search says so until it
+is fixed.
+
+### Let a service of your own join
+
+A service joins the search with no change to the host when it lists these
+two tools:
+
+- `context_search` takes `{query, keywords, since?, until?, limit?}`: the
+  question, a list of keywords, dates as `YYYY-MM-DD` and how many results
+  are wanted. It answers with JSON text, best first, where `who` and `when`
+  (ISO 8601) are optional:
+  `{"results":[{"id":"…","title":"…","who":"…","when":"2026-03-31T09:00:00Z","snippet":"…"}]}`
+- `context_open` takes `{id, find?, offset?, maxChars?}` with an `id` from a
+  result and answers with plain text. The host cuts it to `maxChars`.
+
+The host keeps the service's own order, so a service that matches on
+meaning isn't re-ranked by keywords.
 
 ## Share from an always-on runner
 

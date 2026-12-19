@@ -618,9 +618,9 @@
       "topic": null
     },
     {
-      "id": "R08_slack_link_via_slack_read",
+      "id": "R08_slack_link_by_channel_kind",
       "task": "What does this Slack thread say? https://convex.slack.com/archives/C01ABCDEF/p1764500000000100",
-      "rubric": "PASS only if it plans to read it with the `slack-read` command. FAIL if it uses a browser extension, a generic web fetch, or says it can't read Slack.",
+      "rubric": "PASS only if it plans to read it with the `slack__` connector (Convex public channels) or the `slack-read` command, e.g. the connector first and `slack-read` if the channel turns out to be private. FAIL if it reads the thread with a browser extension or a generic web fetch, uses MessageBear for this channel link, or says it can't read Slack.",
       "topic": "browser-and-apps.md"
     },
     {

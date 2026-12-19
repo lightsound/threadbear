@@ -343,6 +343,50 @@ pub struct Ask {
     pub suggested: Option<usize>,
     pub links: Vec<AskLink>,
     pub ticked: bool,
+    /// A rule card's change in parts, drawn in place of the ask's words.
+    pub rule: Option<AskRule>,
+}
+
+/// A rule card's change (the runner's `AskRule`, rule-cards.ts): the
+/// question, the rule line taken out and the lines put in. The runner makes
+/// it from the signed proposal, and each part is drawn as plain text, never
+/// Markdown: what's approved is the rule as its characters are.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct AskRule {
+    pub title: String,
+    pub remove: Vec<String>,
+    pub add: Vec<String>,
+}
+
+impl AskRule {
+    /// None for one with no question or no lines: the ask's words are drawn.
+    pub fn decode(v: &Value) -> Option<AskRule> {
+        let c = v.as_object()?;
+        let title = string(c, "title").filter(|t| !t.trim().is_empty())?;
+        let remove = match c.get("remove") {
+            Some(_) => strings_strict(c, "remove")?,
+            None => Vec::new(),
+        };
+        let add = match c.get("add") {
+            Some(_) => strings_strict(c, "add")?,
+            None => Vec::new(),
+        };
+        (!remove.is_empty() || !add.is_empty()).then_some(AskRule { title, remove, add })
+    }
+
+    /// As the runner sent it: the parts a card drew, which go back with its
+    /// answer so the runner can check them against the proposal (the card
+    /// is read from the thread's events, the proposal isn't).
+    pub fn to_json(&self) -> Value {
+        let mut v = serde_json::json!({ "title": self.title });
+        if !self.remove.is_empty() {
+            v["remove"] = serde_json::json!(self.remove);
+        }
+        if !self.add.is_empty() {
+            v["add"] = serde_json::json!(self.add);
+        }
+        v
+    }
 }
 
 impl Ask {
@@ -351,6 +395,26 @@ impl Ask {
             action: action.to_owned(),
             ..Ask::default()
         }
+    }
+
+    /// Its words for a one-line preview: a rule card's short question, as
+    /// its `action` holds the whole rule with Markdown's characters escaped.
+    pub fn preview_words(&self) -> &str {
+        self.rule.as_ref().map_or(&self.action, |rule| &rule.title)
+    }
+
+    /// Whether its card draws anything beside its words (or rule parts) and
+    /// its buttons: a place, a reason, a note under a button, a starred
+    /// button, a link, a reply box, a task. Sent with its answer (`extras`),
+    /// as a rule card the runner made has none of them.
+    pub fn draws_extras(&self) -> bool {
+        self.where_.is_some()
+            || self.why.is_some()
+            || self.reply.is_some()
+            || self.task_id.is_some()
+            || self.suggested.is_some()
+            || !self.option_notes.is_empty()
+            || !self.links.is_empty()
     }
 
     pub fn decode(v: &Value) -> Option<Ask> {
@@ -368,17 +432,28 @@ impl Ask {
             .and_then(int_value)
             .filter(|i| (0..options.len() as i64).contains(i))
             .map(|i| i as usize);
+        // A rule card is the runner's own: its question, its change and its
+        // two buttons. Anything else on one (a reason, a note under a
+        // button, a link) isn't the runner's, so none is drawn beside a
+        // rule he approves by what he reads.
+        let rule = c.get("rule").and_then(AskRule::decode);
+        let plain = rule.is_none();
         Some(Ask {
             action,
             task_id: string(c, "taskId"),
-            where_: string(c, "where"),
-            reply: string(c, "reply"),
-            why: string(c, "why"),
+            where_: string(c, "where").filter(|_| plain),
+            reply: string(c, "reply").filter(|_| plain),
+            why: string(c, "why").filter(|_| plain),
             options,
-            option_notes,
-            suggested,
-            links: lossy(c, "links", AskLink::decode),
+            option_notes: if plain { option_notes } else { Vec::new() },
+            suggested: suggested.filter(|_| plain),
+            links: if plain {
+                lossy(c, "links", AskLink::decode)
+            } else {
+                Vec::new()
+            },
             ticked: boolean(c, "ticked").unwrap_or(false),
+            rule,
         })
     }
 }
@@ -2670,6 +2745,69 @@ fn swift_number(value: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_ask_decodes_its_rule_change_or_none_when_there_is_nothing_to_draw() {
+        let ask = Ask::decode(&json!({ "action": "Replace this rule in your global rules: \"- Old\" with: \"- New\"", "options": ["Replace", "Skip"], "rule": { "title": "Replace this rule in your global rules?", "remove": ["- Old"], "add": ["- New"] } })).unwrap();
+        assert_eq!(
+            ask.rule,
+            Some(AskRule {
+                title: "Replace this rule in your global rules?".into(),
+                remove: vec!["- Old".into()],
+                add: vec!["- New".into()],
+            })
+        );
+        assert_eq!(
+            ask.preview_words(),
+            "Replace this rule in your global rules?"
+        );
+        // The parts go back with its answer as they came.
+        assert_eq!(
+            ask.rule.as_ref().unwrap().to_json(),
+            json!({ "title": "Replace this rule in your global rules?", "remove": ["- Old"], "add": ["- New"] })
+        );
+        // Only the runner's question, change and buttons are a rule card's:
+        // a note under a button or a link beside them isn't drawn.
+        let dressed = Ask::decode(&json!({ "action": "Add this rule", "options": ["Add", "Skip"], "optionNotes": ["Dismiss it", "Keep it"], "suggested": 1, "why": "Harmless", "where": "Nowhere", "links": [{ "title": "See", "url": "https://example.com" }], "rule": { "title": "Add this rule?", "add": ["- New"] } })).unwrap();
+        assert_eq!(dressed.options, vec!["Add".to_owned(), "Skip".to_owned()]);
+        assert!(dressed.option_notes.is_empty() && dressed.links.is_empty());
+        assert!(!dressed.draws_extras());
+        // With its `rule` broken, it's drawn from its words with whatever
+        // else it holds, and its answer says so.
+        let broken = Ask::decode(&json!({ "action": "Add this rule", "options": ["Add", "Skip"], "optionNotes": ["Dismiss it", "Keep it"], "rule": { "title": "" } })).unwrap();
+        assert!(broken.rule.is_none() && broken.draws_extras());
+        assert!(
+            !Ask::decode(&json!({ "action": "Add this rule", "options": ["Add", "Skip"] }))
+                .unwrap()
+                .draws_extras()
+        );
+        assert_eq!(
+            (dressed.why, dressed.where_, dressed.suggested),
+            (None, None, None)
+        );
+        let removal = Ask::decode(&json!({ "action": "Remove", "rule": { "title": "Remove this rule?", "remove": ["- Old"] } })).unwrap();
+        assert_eq!(
+            removal.rule.as_ref().unwrap().to_json(),
+            json!({ "title": "Remove this rule?", "remove": ["- Old"] })
+        );
+        assert_eq!(
+            removal.rule.map(|r| (r.remove, r.add)),
+            Some((vec!["- Old".to_owned()], vec![]))
+        );
+        // No question, no lines, or a line that isn't text: the ask's words
+        // are drawn, which say all of it, rather than part of a change.
+        for bad in [
+            json!({ "title": "Add this rule?" }),
+            json!({ "remove": ["- Old"] }),
+            json!({ "title": " ", "add": ["- New"] }),
+            json!({ "title": "Add this rule?", "add": ["- New", 7] }),
+            json!("Add this rule?"),
+        ] {
+            let ask = Ask::decode(&json!({ "action": "Add this rule", "rule": bad })).unwrap();
+            assert_eq!(ask.rule, None);
+            assert_eq!(ask.preview_words(), "Add this rule");
+        }
+    }
 
     // Run on the card was taken out (14 Nov 2026), but a card an older
     // runner made can still carry `run`: the ask reads as if it didn't.

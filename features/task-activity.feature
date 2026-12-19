@@ -7,8 +7,10 @@ Feature: Task activity inside a thread
   details drawer.
   In the header menu, a long title shortens to fit beside its status.
   The whole title and status remain available to screen readers.
-  The drawer shows all edits, status changes and comment cards together.
-  Each has an icon and a relative time. Hovering shows the local date and time.
+  The drawer shows the task's history on a timeline. Each entry says who did
+  it (the model, for an agent) and what they did, has a mark on the rail and
+  a relative time; hovering shows the local date and time. A change and the
+  comment written with it are one entry, the comment underneath.
 
   Background:
     Given the app is connected to a runner with the demo threads
@@ -30,8 +32,9 @@ Feature: Task activity inside a thread
     Then the thread has 1 task control named "Close task details (Esc)"
     When I comment "Keep the files readable" in the task drawer
     Then the comparison task has one comment from me saying "Keep the files readable"
-    # Creation, a minor edit, three status changes and the original comment.
-    And the thread has 6 task controls named "View the source thread"
+    # Creation, a minor edit, two status changes, and the reopen with the
+    # comment written with it, as one entry.
+    And the task drawer has 5 timeline entries linking to their thread
     And the thread has 0 task controls named "Show Everything for this task"
 
   @projects.tasks @task-workspace

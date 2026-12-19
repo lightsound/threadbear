@@ -1391,6 +1391,32 @@ pub fn status_failed(cx: &App) -> Hsla {
     pick(cx, rgb_hsla(0xe0457b), rgb_hsla(0xc42a63))
 }
 
+/// A system note's colour, by what it's about (rows/note.rs): its icon, and
+/// the box it opens into. Warnings are amber whatever they're about. Picked
+/// with Mike from mockups on 18 Dec 2026 (purple hibernating, yellow woke,
+/// blue worktree, green login, pink model and speed, grey archive).
+pub fn note_tint(kind: threadbear_core::reducer::NoteKind, warning: bool, cx: &App) -> Hsla {
+    use threadbear_core::reducer::NoteKind as K;
+    if warning {
+        return pick(cx, rgb_hsla(0xffb340), rgb_hsla(0xb06d00));
+    }
+    match kind {
+        K::Hibernate | K::Schedule => pick(cx, rgb_hsla(0xa594ff), rgb_hsla(0x6b5bd6)),
+        K::Wake => pick(cx, rgb_hsla(0xffd04d), rgb_hsla(0xa57c00)),
+        K::Inbox => pick(cx, rgb_hsla(0x64b5ff), rgb_hsla(0x1f6fd1)),
+        K::Login => pick(cx, rgb_hsla(0x30d158), rgb_hsla(0x248a3d)),
+        K::Folder | K::Worktree => pick(cx, rgb_hsla(0x4cc9f0), rgb_hsla(0x0b7fa3)),
+        K::Patch => pick(cx, rgb_hsla(0x63e6be), rgb_hsla(0x0f8a6b)),
+        K::Review => pick(cx, rgb_hsla(0x8fb3ff), rgb_hsla(0x3d5fc4)),
+        K::Model => pick(cx, rgb_hsla(0xff6fb5), rgb_hsla(0xc2307a)),
+        K::Outside => pick(cx, rgb_hsla(0xffa36c), rgb_hsla(0xb35a1f)),
+        K::Network => pick(cx, rgb_hsla(0xffb340), rgb_hsla(0xb06d00)),
+        K::Later | K::Archive | K::Session | K::Saved | K::Other => {
+            pick(cx, rgb_hsla(0xa1a1a6), rgb_hsla(0x6e6e73))
+        }
+    }
+}
+
 /// A list row's `warning`: Okabe-Ito's yellow, a darker gold on light.
 pub fn status_warning(cx: &App) -> Hsla {
     pick(cx, rgb_hsla(0xf0e442), rgb_hsla(0x8f7a00))

@@ -9,7 +9,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import type { Runner, Notification, CliControl } from './runner.ts';
 import type { Logger } from './log.ts';
 import { AGENT_MESSAGE_PREFIX, ARCHIVE_VERDICTS, UNARCHIVE_VERDICTS, CLI_POLICIES, EFFORT_LEVELS, ErrorCode, PROVIDERS, RpcError, isEffortLevel, isPermissionMode, isProvider } from './protocol.ts';
-import type { AskViews } from './rule-cards.ts';
+import { askRuleOf, type AskViews } from './rule-cards.ts';
 import type { Account, ArchiveVerdict, UnarchiveVerdict, ApprovalDecision, AskAnswer, CliPolicy, EffortLevel, ImageRef, PermissionMode, Provider, ShareAccess, ThreadStartedBy, ThreadSummary } from './protocol.ts';
 import { MAX_BYLINE } from './needs.ts';
 import { isMoved, mergeSummaries, type Bucket } from './handover.ts';
@@ -1511,6 +1511,12 @@ function oneTurnOptions(p: Record<string, unknown>): { fastOnce?: 'claude' | 'co
   return p.fastOnce === 'claude' || p.fastOnce === 'codex' ? { fastOnce: p.fastOnce } : {};
 }
 
+// The longest words an answer names its ask by: an agent's ask is 500 at
+// most (needs.ts), a rule card's the rule whole (rule-cards.ts MAX_QUESTION
+// and its note of how many more wait). Cut shorter, an answer to a long
+// rule's card would match no ask and do nothing.
+const MAX_ANSWER_ACTION = 2000;
+
 // threads.send's answers (Needs you, Answering): short, and only for the
 // app to show, so anything malformed is refused rather than half kept.
 function optAnswers(p: Record<string, unknown>): { answers?: AskAnswer[] } {
@@ -1520,7 +1526,11 @@ function optAnswers(p: Record<string, unknown>): { answers?: AskAnswer[] } {
   const answers = v.map((x) => {
     const r = (x ?? {}) as Record<string, unknown>;
     if (typeof r.action !== 'string' || typeof r.answer !== 'string') throw bad('each answer needs an action and an answer');
-    return { action: r.action.slice(0, 500), answer: r.answer.slice(0, 4000) };
+    // The parts of a rule card the app drew, as it has them: checked by the runner, so kept as given (bad ones match nothing).
+    const rule = r.rule === undefined || r.rule === null ? {} : { rule: askRuleOf(r.rule) ?? { title: '' } };
+    // The buttons it drew, likewise: anything but a short list of text matches no card's.
+    const options = r.options === undefined || r.options === null ? {} : { options: Array.isArray(r.options) && r.options.length <= 10 && r.options.every((o) => typeof o === 'string' && o.length <= 500) ? (r.options as string[]) : [''] };
+    return { action: r.action.slice(0, MAX_ANSWER_ACTION), answer: r.answer.slice(0, 4000), ...options, ...rule, ...(r.extras === true ? { extras: true as const } : {}) };
   });
   return answers.length ? { answers } : {};
 }
@@ -1530,7 +1540,7 @@ function optAnswers(p: Record<string, unknown>): { answers?: AskAnswer[] } {
 function optAskViews(p: Record<string, unknown>): { askViews?: AskViews } {
   const v = p.askViews;
   if (!v || typeof v !== 'object') return {};
-  const list = (x: unknown) => (Array.isArray(x) ? x.filter((s): s is string => typeof s === 'string').slice(0, 20).map((s) => s.slice(0, 500)) : undefined);
+  const list = (x: unknown) => (Array.isArray(x) ? x.filter((s): s is string => typeof s === 'string').slice(0, 20).map((s) => s.slice(0, MAX_ANSWER_ACTION)) : undefined);
   const { partial, unclear } = v as Record<string, unknown>;
   const views: AskViews = { ...(list(partial)?.length ? { partial: list(partial) } : {}), ...(list(unclear)?.length ? { unclear: list(unclear) } : {}) };
   return views.partial || views.unclear ? { askViews: views } : {};

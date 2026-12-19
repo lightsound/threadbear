@@ -19,6 +19,7 @@ import { OutLink } from './link-confirm';
 import { CommandNote, useCommand } from './command-state';
 import { doneTaskRows, type TaskTick } from './done-tasks';
 import { DoneTasksStrip } from './done-tasks-view';
+import { SaveTaskButton, SaveTaskDialog, savedLine, useSaveFollowUp, type Saved } from './save-task-dialog';
 import { STOP_HOLD_MS, unqueued } from './command';
 import { holdStop, releaseStop, stopHeldFor } from './stop-hold';
 import { withFailed, withoutSent } from './composer-draft';
@@ -563,6 +564,11 @@ function Dock({ token, thread: t, lastSeq, onArchive, archiving, linkTo }: { tok
   // and back as it was with the reason if the runner refuses it.
   const update = useMutation(api.phone.update);
   const taskCmd = useCommand<TaskTick>(token);
+  // Save as task on a follow-up row: the row whose form is open, and what
+  // each row saved as, both for this card only (its last message's seq).
+  const saveFollowUp = useSaveFollowUp(token, t.runnerId, t.threadId);
+  const [saving, setSaving] = useState<{ seq?: number; index: number }>();
+  const [saved, setSaved] = useState<{ seq?: number; rows: Record<number, Saved> }>({ rows: {} });
   const asks = !busy(t) && !t.pendingApproval ? (t.asks ?? []) : [];
   const by = picks.card === t.asksSeq ? picks.by : {};
   const paged = isPaged(asks);
@@ -605,10 +611,9 @@ function Dock({ token, thread: t, lastSeq, onArchive, archiving, linkTo }: { tok
   const ends = finished ? [...(t.looseEnds ?? []).filter((e) => e.kind !== 'scheduled'), ...(t.looseEnds ?? []).filter((e) => e.kind === 'scheduled')] : [];
   const pickOne = t.nextPick === 'one' && next.length > 1;
   const tickOnItsWay = taskCmd.state.kind === 'idle' || taskCmd.state.kind === 'failed' ? undefined : taskCmd.state.payload;
-  const tasks = doneTaskRows(next, finished ? t.doneTasks : undefined, pickOne, tickOnItsWay);
-  const tick = (key: string, on: boolean, change: { trackOffer: string } | { taskClosing: { taskId: string; on: boolean } }) => void taskCmd.run(() => update({ token, threadId: t.threadId, change }), { key, on });
-  // Only rows still drawn as follow-ups: one ticked before the Tasks strip came is an offer now.
-  const follow = ticked.seq === lastSeq ? [...ticked.set].sort().filter((i) => tasks.followUps.includes(i)).map((i) => next[i]).filter((x): x is string => !!x) : [];
+  const closes = doneTaskRows(finished ? t.doneTasks : undefined, tickOnItsWay);
+  const tick = (key: string, on: boolean, change: { taskClosing: { taskId: string; on: boolean } }) => void taskCmd.run(() => update({ token, threadId: t.threadId, change }), { key, on });
+  const follow = ticked.seq === lastSeq ? [...ticked.set].sort().map((i) => next[i]).filter((x): x is string => !!x) : [];
 
   const submit = async () => {
     const answers = asks.flatMap((a, i) => (by[i] !== undefined && choices(a)[by[i]!] !== undefined ? [{ index: i, action: a.action, answer: choices(a)[by[i]!]! }] : []));
@@ -697,7 +702,7 @@ function Dock({ token, thread: t, lastSeq, onArchive, archiving, linkTo }: { tok
         </Fragment>
       )))}
     </section>
-  ) : next.length || ends.length || tasks.closes.length ? (
+  ) : next.length || ends.length || closes.length ? (
     <section className="card">
       <h2>
         Done
@@ -729,41 +734,43 @@ function Dock({ token, thread: t, lastSeq, onArchive, archiving, linkTo }: { tok
         </div>
       ) : null}
       <DoneTasksStrip
-        closes={tasks.closes}
-        offers={tasks.offers}
+        closes={closes}
         busy={taskCmd.busy || holding}
         onClose={(c) => tick(c.key, !c.on, { taskClosing: { taskId: c.taskId, on: !c.on } })}
-        onOffer={(o) => tick(o.key, true, { trackOffer: o.row })}
       />
-      {tasks.followUps.length ? (() => {
+      {next.length ? (() => {
         return (
           <div className="choices">
             <div className="loose-label">{pickOne ? 'Or pick one' : 'Or carry on'}</div>
             {next.map((n, i) => {
-              if (!tasks.followUps.includes(i)) return null;
               const on = ticked.seq === lastSeq && ticked.set.has(i);
               const suggested = pickOne && t.nextSuggested === i;
               return (
-                <button
-                  key={i}
-                  className={`choice ${on ? 'on' : ''}`}
-                  disabled={holding}
-                  onClick={() => {
-                    const set = new Set(ticked.seq === lastSeq ? ticked.set : []);
-                    if (on) set.delete(i);
-                    else {
-                      if (pickOne) set.clear();
-                      set.add(i);
-                    }
-                    setTicked({ seq: lastSeq, set });
-                  }}
-                >
-                  <span className={pickOne ? 'radio' : 'radio check'} />
-                  <span>
-                    {linkWords(n)}
-                    {suggested ? <span className="pick"><span className="star" aria-hidden>★</span> Recommended</span> : null}
-                  </span>
-                </button>
+                // Save as task is a button of its own beside the row's, so
+                // it never ticks the row.
+                <div key={i} className="choice-row">
+                  <button
+                    className={`choice ${on ? 'on' : ''}`}
+                    disabled={holding}
+                    onClick={() => {
+                      const set = new Set(ticked.seq === lastSeq ? ticked.set : []);
+                      if (on) set.delete(i);
+                      else {
+                        if (pickOne) set.clear();
+                        set.add(i);
+                      }
+                      setTicked({ seq: lastSeq, set });
+                    }}
+                  >
+                    <span className={pickOne ? 'radio' : 'radio check'} />
+                    <span>
+                      {linkWords(n)}
+                      {suggested ? <span className="pick"><span className="star" aria-hidden>★</span> Recommended</span> : null}
+                      {saved.seq === lastSeq && saved.rows[i] ? <span className="desc">{savedLine(saved.rows[i])}</span> : null}
+                    </span>
+                  </button>
+                  {saveFollowUp ? <SaveTaskButton onClick={() => setSaving({ seq: lastSeq, index: i })} /> : null}
+                </div>
               );
             })}
           </div>
@@ -771,6 +778,7 @@ function Dock({ token, thread: t, lastSeq, onArchive, archiving, linkTo }: { tok
       })() : null}
     </section>
   ) : null;
+  const savingText = saveFollowUp && saving && saving.seq === lastSeq ? next[saving.index] : undefined;
 
   const ready = !!text.trim() || Object.values(by).some((n) => n >= 0) || follow.length > 0;
   return (
@@ -779,6 +787,19 @@ function Dock({ token, thread: t, lastSeq, onArchive, archiving, linkTo }: { tok
     <CommandNote command={sending} />
     <CommandNote command={stopCmd} />
     <CommandNote command={taskCmd} />
+    {saveFollowUp && saving && savingText !== undefined ? (
+      <SaveTaskDialog
+        text={savingText}
+        projects={saveFollowUp.projects}
+        project={t.projects?.[0]?.id}
+        save={saveFollowUp.save}
+        onClose={() => setSaving(undefined)}
+        onSaved={(s) => {
+          setSaved((cur) => ({ seq: saving.seq, rows: { ...(cur.seq === saving.seq ? cur.rows : {}), [saving.index]: s } }));
+          setSaving(undefined);
+        }}
+      />
+    ) : null}
     <div className={`box ${t.pendingApproval || asks.length ? 'asking' : ''}`}>
       {card}
       <form

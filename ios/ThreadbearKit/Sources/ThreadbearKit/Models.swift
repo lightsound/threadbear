@@ -313,7 +313,7 @@ public struct PhoneThread: Codable, Sendable, Hashable, Identifiable {
     /// an older runner; empty when nothing's left.
     public var looseEnds: [PhoneLooseEnd]?
     /// The done card's Tasks strip (backend API 145), from a runner with
-    /// Tasks on: nil from any other, so its "Track: " rows stay follow-ups.
+    /// Tasks on: nil from any other.
     public var doneTasks: PhoneDoneTasks?
     /// Another lab's review of the last turn's change (backend API 76),
     /// drawn over that turn's reply, and the turn it's from (`cardTurn`, as
@@ -447,8 +447,8 @@ public struct PhoneThread: Codable, Sendable, Hashable, Identifiable {
 
 /// The done card's Tasks strip (docs/protocol/task-workspace.md, "On the
 /// phone and the website"): the user's tasks an agent finished in the
-/// thread, which close when he archives it unless unticked (`on`), and each
-/// "Track: " row of `next`, with the number it was added as once it has been.
+/// thread, which close when he archives it unless unticked (`on`). An older
+/// runner's `offers` (retired 18 Dec 2026) are read past.
 public struct PhoneDoneTasks: Codable, Sendable, Hashable {
     public struct Close: Codable, Sendable, Hashable {
         public var taskId: String
@@ -472,35 +472,16 @@ public struct PhoneDoneTasks: Codable, Sendable, Hashable {
         }
     }
 
-    public struct Offer: Codable, Sendable, Hashable {
-        public var text: String
-        public var number: Int?
-
-        public init(text: String, number: Int? = nil) {
-            self.text = text
-            self.number = number
-        }
-
-        public init(from decoder: Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            text = try c.decode(String.self, forKey: .text)
-            number = (try? c.decodeIfPresent(Double.self, forKey: .number))?.wholeCount()
-        }
-    }
-
     public var closes: [Close]
-    public var offers: [Offer]
 
-    public init(closes: [Close] = [], offers: [Offer] = []) {
+    public init(closes: [Close] = []) {
         self.closes = closes
-        self.offers = offers
     }
 
     /// Lenient, so one odd entry can't lose the whole thread row.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         closes = (try? c.decodeIfPresent(LossyList<Close>.self, forKey: .closes))?.elements ?? []
-        offers = (try? c.decodeIfPresent(LossyList<Offer>.self, forKey: .offers))?.elements ?? []
     }
 }
 
@@ -704,9 +685,13 @@ public struct PhoneMessage: Codable, Sendable, Hashable, Identifiable {
     /// words: "Codex answered" (backend API 98). A turn it started gets
     /// the divider "5 min later · Codex answered", as the Mac draws it.
     public var wakeReason: String?
+    /// On a `note` row: what its pill says, worked out by the runner
+    /// (NotePill, backend API 149). Absent from an older runner or backend,
+    /// when the phone reads the sentence itself.
+    public var noteCard: NoteCard?
     @FlexibleDate public var at: Date
 
-    public init(seq: Int, role: Role, text: String, origin: String? = nil, toolKind: String? = nil, summary: Bool = false, plan: Bool = false, planDecision: String? = nil, turn: String? = nil, wokeBy: [WokeTask]? = nil, buttons: [MessageButton]? = nil, answers: [AskAnswer]? = nil, wakeReason: String? = nil, at: Date) {
+    public init(seq: Int, role: Role, text: String, origin: String? = nil, toolKind: String? = nil, summary: Bool = false, plan: Bool = false, planDecision: String? = nil, turn: String? = nil, wokeBy: [WokeTask]? = nil, buttons: [MessageButton]? = nil, answers: [AskAnswer]? = nil, wakeReason: String? = nil, noteCard: NoteCard? = nil, at: Date) {
         self.seq = seq
         self.role = role
         self.text = text
@@ -720,10 +705,11 @@ public struct PhoneMessage: Codable, Sendable, Hashable, Identifiable {
         self.buttons = buttons
         self.answers = answers
         self.wakeReason = wakeReason
+        self.noteCard = noteCard
         self._at = FlexibleDate(wrappedValue: at)
     }
 
-    private enum Keys: String, CodingKey { case seq, role, text, origin, toolKind, summary, plan, planDecision, turn, wokeBy, buttons, answers, wakeReason, at }
+    private enum Keys: String, CodingKey { case seq, role, text, origin, toolKind, summary, plan, planDecision, turn, wokeBy, buttons, answers, wakeReason, noteCard, at }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
@@ -744,6 +730,7 @@ public struct PhoneMessage: Codable, Sendable, Hashable, Identifiable {
         buttons = (try? c.decodeIfPresent([MessageButton].self, forKey: .buttons)).flatMap { $0 }
         answers = (try? c.decodeIfPresent([AskAnswer].self, forKey: .answers)).flatMap { $0 }
         wakeReason = (try? c.decodeIfPresent(String.self, forKey: .wakeReason)).flatMap { $0 }
+        noteCard = (try? c.decodeIfPresent(NoteCard.self, forKey: .noteCard)).flatMap { $0 }
         _at = try c.decode(FlexibleDate.self, forKey: .at)
     }
 
@@ -762,6 +749,7 @@ public struct PhoneMessage: Codable, Sendable, Hashable, Identifiable {
         try c.encodeIfPresent(buttons, forKey: .buttons)
         try c.encodeIfPresent(answers, forKey: .answers)
         try c.encodeIfPresent(wakeReason, forKey: .wakeReason)
+        try c.encodeIfPresent(noteCard, forKey: .noteCard)
         try c.encode(_at, forKey: .at)
     }
 }
@@ -1030,6 +1018,16 @@ extension Array: LossyListDecodable where Element: Decodable {
     }
 }
 
+/// The Tasks button's count: `tone` is "red" when any is overdue, else "amber".
+public struct PhoneTaskBadge: Codable, Sendable, Hashable {
+    public var count: Int
+    public var tone: String
+    public init(count: Int, tone: String) {
+        self.count = count
+        self.tone = tone
+    }
+}
+
 public struct PhoneRunner: Codable, Sendable, Hashable, Identifiable {
     public var id: String { runnerId }
     public var runnerId: String
@@ -1049,6 +1047,9 @@ public struct PhoneRunner: Codable, Sendable, Hashable, Identifiable {
     /// Runner's default pool, login, models and efforts (backend API 107).
     public var defaults: PhoneRunnerDefaults?
     public var taskWorkspace: Bool?
+    /// Open tasks overdue, due today or urgent (backend API 148,
+    /// runner/src/task-badge.ts), for the Tasks button. Nil when none is.
+    public var taskBadge: PhoneTaskBadge?
 
     public init(runnerId: String, name: String, version: String? = nil, lastSeenAt: Date, draining: Bool? = nil, placed: Bool? = nil, main: Bool? = nil, usagePools: [PhoneUsagePool]? = nil, defaults: PhoneRunnerDefaults? = nil) {
         self.runnerId = runnerId
@@ -1216,6 +1217,13 @@ public enum BackendCompatibility {
     /// From 129 visitor access requests on private hosted HTML pages
     /// (`phone:artifactAccessRequests`, `phone:resolveArtifactAccessRequest`).
     public static let artifactAccessRequestsAPIVersion = 129
+    /// From 147 `phone:createTask` takes `details` and `threadId`, so a Done
+    /// card's follow-up can be saved as a task (Save as task on its row).
+    public static let saveFollowUpAPIVersion = 147
+    /// From 153 `phone:createTask` takes `autoFields`, `list`, `priority`,
+    /// `due` and `kind`: the New task box's chips, with the runner filling in
+    /// the ones left on automatic.
+    public static let taskAutoFillAPIVersion = 153
 
     /// The line to show, or nil when the backend is fine.
     public static func problem(_ identity: PhoneIdentity) -> String? {
@@ -1591,9 +1599,8 @@ public enum ThreadChange: Sendable, Hashable {
     case star(Bool)
     /// Change model, effort, pool or login (backend API 107).
     case settings(ThreadSettingsChange)
-    /// The done card's Tasks strip (backend API 145): add a "Track: " row
-    /// to Backlog, or tick or untick a task that closes with the thread.
-    case trackOffer(String)
+    /// The done card's Tasks strip (backend API 145): tick or untick a task
+    /// that closes with the thread.
     case taskClosing(taskId: String, on: Bool)
 
     var json: JSONValue {
@@ -1608,7 +1615,6 @@ public enum ThreadChange: Sendable, Hashable {
         case let .rename(title): ["title": .string(title)]
         case let .star(on): ["star": .bool(on)]
         case let .settings(change): change.json
-        case let .trackOffer(row): ["trackOffer": .string(row)]
         case let .taskClosing(taskId, on): ["taskClosing": ["taskId": .string(taskId), "on": .bool(on)]]
         }
     }

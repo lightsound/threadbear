@@ -27,8 +27,9 @@ type Options = {
   // Starts the thread that walks the user through a service that needs an
   // app of their own (connector-setups/<id>.md).
   startSetup?: (p: { text: string; title: string }) => { id: string };
-  // Where ask_secret writes answers: the only files saveClient reads.
-  askedDir?: () => string;
+  // Where ask_secret writes answers (now, and where it did): the only files
+  // saveClient reads.
+  askedDirs?: () => string[];
   // The thread an answer (its file name) was for: a thread hands over only
   // its own.
   answerOwner?: (name: string) => string | undefined;
@@ -417,10 +418,10 @@ export class SharedConnectors {
   // the answers folder (never the path as given, which could lead through
   // a link elsewhere), so this can't copy or delete anything else.
   private readAnswer(file: unknown, what: string, byThread: string | undefined) {
-    const dir = this.opts.askedDir?.();
     const name = typeof file === 'string' ? path.basename(file) : '';
     const refuse = () => new Error('Pass the file ask_secret gave you for the ' + what + '.');
-    if (!dir || !ASKED_FILE.test(name) || path.resolve(file as string) !== path.join(path.resolve(dir), name)) throw refuse();
+    const dir = (this.opts.askedDirs?.() ?? []).find((d) => typeof file === 'string' && path.resolve(file) === path.join(path.resolve(d), name));
+    if (!dir || !ASKED_FILE.test(name)) throw refuse();
     if (byThread !== undefined && this.opts.answerOwner?.(name) !== byThread) throw refuse();
     const real = path.join(dir, name);
     let fd: number;
